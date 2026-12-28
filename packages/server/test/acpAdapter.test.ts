@@ -58,6 +58,51 @@ async function turn(id: string, action: string) {
   expect(run?.status, run?.errorMessage ?? run?.logTail).toBe('succeeded');
   return server.services.feed.getPost(original.id).comments[0]!;
 }
+it('ignores ACP load replay, accepts late usage, and only injects instructions once', async () => {
+  const { id } = await create({ systemPrompt: 'stable-policy', sessionRef: 'stored-id' });
+  const { agents } = server.services;
+  expect((await turn(id, 'measure-none')).body).toContain('stable-policy');
+  expect(agents.get(id).contextUsage).toBeNull();
+  expect((await turn(id, 'measure-late')).body).not.toContain('stable-policy');
+  await vi.waitFor(() => expect(agents.get(id).contextUsage).toMatchObject({ usedTokens: 123, percent: 12.3 }));
+  await turn(id, 'measure-now');
+  expect(agents.runs(id)[0]?.usage).toMatchObject({ contextUsedTokens: 123, contextWindowTokens: 1000 });
+});
+
+it('keeps idle ACP /usage output out of conversation and feed', async () => {
+  const { id } = await create();
+  expect((await turn(id, 'measure-command')).body).not.toContain('1,200');
+  expect(server.services.agents.get(id).contextUsage).toMatchObject({ usedTokens: 1200, percent: 12 });
+  expect(server.services.agents.turns(id)).toHaveLength(2);
+});
+
+it.each([
+  ['86.4k / 200k', 86_400, 200_000],
+  ['131k / 1M', 131_000, 1_000_000],
+  ['1.2346K of 1.5m', 1_235, 1_500_000],
+] as const)('parses abbreviated ACP /usage counts in %s', async (pair, used, size) => {
+  const ctx = context(await create({ adapterConfig: { command: process.execPath, args: [fixture, pair] } }));
+  const adapter = new AcpAdapter();
+  try {
+    const result = await adapter.run({ ...ctx, prompt: 'measure-command' });
+    expect(result.usage).toMatchObject({ contextUsedTokens: used, contextWindowTokens: size });
+    expect(result.replyText).not.toContain(pair);
+  } finally { await adapter.closeAll(); }
+});
+
+it('cancels an in-flight ACP /usage probe without waiting for its timeout', async () => {
+  const ctx = context(await create({ adapterConfig: { command: process.execPath, args: [fixture, 'hang-usage'] } }));
+  const adapter = new AcpAdapter();
+  const controller = new AbortController();
+  try {
+    const run = adapter.run({
+      ...ctx, prompt: 'measure-command', signal: controller.signal,
+      onUsage: () => controller.abort(),
+    });
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+  } finally { await adapter.closeAll(); }
+}, 5_000);
+
 async function pending(agentId: string) {
   return vi.waitFor(() => {
     const run = server.services.agents.runs(agentId)[0]!;
@@ -99,6 +144,7 @@ function context(agent: Agent): AdapterRunContext {
   return {
     agent,
     run: {
+      usage: null,
       id: 'run', agentId: agent.id, triggerType: 'progress_report', status: 'running', postId: null,
       triggerCommentId: null, promptText: '', logTail: '', currentStep: '', errorMessage: null,
       permissionOverride: null, startedAt: null, finishedAt: null, createdAt: agent.createdAt,
@@ -108,6 +154,55 @@ function context(agent: Agent): AdapterRunContext {
     onLog: vi.fn(), onStep: vi.fn(), signal: new AbortController().signal,
   };
 }
+
+async function modelContext(model: string, sessionRef: string | null = null, mode = 'models') {
+  return context(await create({
+    adapterConfig: { command: process.execPath, args: [fixture, mode], model }, sessionRef,
+  }));
+}
+
+it.each([
+  ['fast', null], ['fast', 'stored-id'],
+  ['default', null], ['default', 'stored-id'],
+  ['shared', null],
+] as const)('applies ACP model %s only when needed for session %s', async (model, sessionRef) => {
+  const ctx = await modelContext(model, sessionRef);
+  const adapter = new AcpAdapter();
+  try {
+    const result = await adapter.run(ctx);
+    expect(result.sessionRef).toEqual(sessionRef ?? expect.any(String));
+    expect(JSON.parse(result.replyText)).toEqual(model === 'default' ? [] : [
+      { sessionId: result.sessionRef, configId: 'engine', value: model },
+    ]);
+    expect(result.usage).toMatchObject({ model });
+  } finally { await adapter.closeAll(); }
+});
+
+it('resolves a unique ACP model suffix in grouped options and reports the selected alias', async () => {
+  const ctx = await modelContext('provider/demo-flash', null, 'grouped-models');
+  const adapter = new AcpAdapter();
+  const onUsage = vi.fn();
+  try {
+    const result = await adapter.run({ ...ctx, onUsage });
+    const value = 'gateway/provider/demo-flash';
+    expect(JSON.parse(result.replyText)).toEqual([{ sessionId: result.sessionRef, configId: 'model', value }]);
+    expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({ context: expect.objectContaining({ model: value }) }));
+  } finally { await adapter.closeAll(); }
+});
+
+it('applies the configured ACP model in an isolated session', async () => {
+  const { agent, signal } = await modelContext('fast');
+  const result = await new AcpAdapter().runIsolated({ agent, signal, cwd: repo, prompt: 'inspect' });
+  expect(JSON.parse(result.replyText)).toEqual([{ sessionId: expect.any(String), configId: 'engine', value: 'fast' }]);
+});
+
+it('surfaces the requested ACP model and peer error when selection fails', async () => {
+  const ctx = await modelContext('unknown');
+  const adapter = new AcpAdapter();
+  try {
+    await expect(adapter.run(ctx)).rejects.toThrow('ACP 切换模型失败（unknown）：Unknown model');
+  } finally { await adapter.closeAll(); }
+});
 
 it.each([
   ['antigravity', 'agy', '--model', 'acp'],
@@ -151,6 +246,29 @@ it('maps WSL session/load, read and approved write paths between Linux and a Win
     await adapter.closeAll();
   }
 });
+
+it.each([null, 'stored-id'])('forwards ACP commands before and during prompt for session %s and leads with the skill', async sessionRef => {
+  const ctx = context(await create({
+    adapterConfig: { command: process.execPath, args: [fixture, 'native'] }, sessionRef,
+    systemPrompt: '系统要求',
+  }));
+  const onNativeCommands = vi.fn();
+  const reported = (name: string) => [{ name, command: name, description: '说明', source: 'runtime' }];
+  const adapter = new AcpAdapter();
+  try {
+    const result = await adapter.run({
+      ...ctx, onNativeCommands, prompt: '@bolt /explain 解释', nativeSkill: { command: 'explain', rest: '@bolt 解释' },
+      postContext: '原动态：\n详情', documents: [{ name: '需求.txt', text: '文档摘录' }],
+    });
+    expect(result.replyText).toMatch(/^\/explain @bolt 解释\n\n系统要求[\s\S]*通过 ACP[\s\S]*原动态：\n详情[\s\S]*文档摘录/);
+    expect(result.replyText.match(/\/explain/g)).toHaveLength(1);
+    expect(onNativeCommands.mock.calls).toEqual([[reported('explain')], [reported('review')]]);
+    ctx.agent.sessionRef = result.sessionRef;
+    onNativeCommands.mockClear();
+    await adapter.run({ ...ctx, onNativeCommands });
+    expect(onNativeCommands).toHaveBeenCalledExactlyOnceWith(reported('review'));
+  } finally { await adapter.closeAll(); }
+}, 12_000);
 
 it('recognizes a split Antigravity region refusal only on turns without tools', async () => {
   const ctx = await wslContext();

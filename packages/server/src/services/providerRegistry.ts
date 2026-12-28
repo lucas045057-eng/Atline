@@ -9,7 +9,7 @@ import {
 import { z } from 'zod';
 import { stripAnsi } from '../utils/ansi.js';
 import { nativeCliEnvironment, resolveCli, resolveCommand } from '../utils/cliProcess.js';
-import { isValidWslDistro, listWslDistros, probeWslDistro, runInWsl, stripWslNotice, wslProgram, type WslProbe } from '../utils/wsl.js';
+import { isValidWslDistro, listWslDistros, probeWslDistro, runInWsl, stripWslNotice, wslProgram, wslUncPath, type WslProbe } from '../utils/wsl.js';
 import { localModels, parseLiveModels } from './modelCatalog.js';
 
 interface Manifest {
@@ -178,8 +178,7 @@ class ProviderDiscovery {
         options.probeWslDistro?.(distro) ?? probeWslDistro(distro, this.signal))
         .catch((): WslProbe => ({ home: '', binaries: {}, auth: {} }));
       const binary = probe.binaries[bin];
-      const home = probe.home.startsWith('/') && !/[\\:]/.test(probe.home) && !probe.home.split('/').includes('..')
-        ? win32.join('\\\\wsl.localhost', distro, probe.home) : undefined;
+      const home = wslUncPath(distro, probe.home);
       return {
         distro, home, auth: probe.auth, binaryPath: binary?.path, version: binary?.version,
         run: async (args, timeout) => {

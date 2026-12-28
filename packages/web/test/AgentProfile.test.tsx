@@ -12,7 +12,7 @@ beforeEach(clearProviderCaches);
 const time = '2026-04-09T01:00:00Z';
 const run: AgentRun = {
   id: 'run', agentId: 'garden', postId: null, status: 'skipped_no_update', triggerType: 'cron',
-  triggerCommentId: null, permissionOverride: null, promptText: '简报', currentStep: '完成比对',
+  triggerCommentId: null, permissionOverride: null, usage: null, promptText: '简报', currentStep: '完成比对',
   logTail: '', errorMessage: null, startedAt: time, finishedAt: time, createdAt: time,
 };
 const turn: ConversationTurn = {
@@ -618,17 +618,25 @@ it('实时步骤变化不重复请求对话，执行结束才重新读取历史'
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(4));
 });
 
-it('取消切段保留当前对话，确认后更新段数并显示摘要', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-  const fetcher = showProfile({}, {
+it('取消预览保留当前对话，确认交接后更新段数并显示摘要', async () => {
+  const fetcher = showProfile({ segmentTurnCount: 8 }, {
+    'POST /api/agents/garden/rollover/preview': {
+      source: 'llm', summary: '已完成排版', turnCount: 8, pendingBackgroundCount: 0, handoff: null,
+    },
     'POST /api/agents/garden/rollover': agent({ id: 'garden', segmentIndex: 2, rolloverSummary: '已完成排版' }),
   });
   fireEvent.click(screen.getByRole('tab', { name: '设置' }));
-  const rollover = screen.getByRole('button', { name: '压缩总结并开启新对话段' });
+  const rollover = screen.getByRole('button', { name: '整理上下文' });
   fireEvent.click(rollover);
-  expect(confirm).toHaveBeenCalledOnce();
+  expect(await screen.findByText('AI 整理')).toBeVisible();
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('本段 8 条对话')).toBeVisible();
   expect(fetcher.mock.calls.some(([path]) => path.endsWith('/rollover'))).toBe(false);
   fireEvent.click(rollover);
-  expect(await screen.findByText('已完成排版')).toBeVisible();
+  expect(await screen.findByRole('textbox', { name: '工作交接单' })).toHaveValue('已完成排版');
+  fireEvent.click(screen.getByRole('button', { name: '确认开启新段' }));
+  expect(await screen.findByText('已开启第 2 段对话')).toBeVisible();
+  expect(screen.getByText('已完成排版')).toBeVisible();
   expect(screen.getByText('第 2 段对话')).toBeVisible();
 });

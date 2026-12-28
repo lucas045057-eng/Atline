@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { isNoUpdateResponse, type AdapterType, type Agent, type AgentRun, type Attachment, type RunStatus } from '@z/shared';
+import { isNoUpdateResponse, type AdapterType, type Agent, type AgentRun, type Attachment, type RunUsage, type RunStatus } from '@z/shared';
 import type { AdapterRunResult, AgentAdapter } from '../adapters/agentAdapter.js';
-import { broadcastNotifications } from './notificationService.js';
+import { promptRevision, type PromptState } from '../adapters/cliInput.js';
 import { transaction } from '../db/database.js';
 import type { McpServer, ScheduledDraft } from '../mcp/server.js';
 import { HttpError } from '../utils/errors.js';
@@ -10,9 +10,13 @@ import { mergeEvidence } from '../utils/evidence.js';
 import { snapshotGit, collectGitEvidence } from '../utils/gitEvidence.js';
 import { hostWorkspacePath, resolveUploadPath } from '../utils/paths.js';
 import { type AgentService, runFromRow, turnFromRow, turnsFromRows } from './agentService.js';
-import { documentExcerpts, referencedDocuments } from './documentText.js';
 import { type ApprovalService, PlanSchema } from './approvalService.js';
+import { pendingUpdates, recordBackground, syncUpdates } from './backgroundUpdates.js';
+import { documentExcerpts, referencedDocuments } from './documentText.js';
 import type { FeedService } from './feedService.js';
+import { fallbackSummary, handoffInput, previewHandoff } from './handoffService.js';
+import { nativeSkillRuntimeKey, type NativeSkillService } from './nativeSkillService.js';
+import { broadcastNotifications } from './notificationService.js';
 import { runLog } from './runLog.js';
 import { insertQueuedRun, isDirectMessageRun, isWorkspaceChanging, recordTurn, type QueuedRunInput } from './runQueue.js';
 import type { SkillService } from './skillService.js';
@@ -38,7 +42,7 @@ interface ActiveRun {
 
 export class RunOrchestrator {
   private readonly active = new Map<string, ActiveRun>();
-  private readonly rollovers = new Map<string, Promise<Agent>>();
+  private readonly rollovers = new Map<string, Promise<unknown>>();
   private readonly shutdown = new AbortController();
   private pending?: NodeJS.Immediate;
   private started = false;
@@ -48,6 +52,7 @@ export class RunOrchestrator {
     private readonly approvals: ApprovalService, private readonly sse: SseHub, private readonly mcp: McpServer,
     private readonly adapters: Record<AdapterType, AgentAdapter>, private readonly uploadsRoot: string,
     private readonly worktrees: WorktreeService, private readonly skills: SkillService,
+    private readonly nativeSkills: NativeSkillService,
     private readonly onUserActivity?: (agentId: string) => void,
   ) {}
 
@@ -143,35 +148,48 @@ export class RunOrchestrator {
     }
     if (isDirectMessageRun(run)) return { attachments: [], prompt: run.promptText };
     const attachments: Attachment[] = [];
-    let prompt = run.promptText;
+    let postContext: string | undefined;
     if (run.postId) {
       const post = this.feed.getPost(run.postId);
+      const trigger = run.triggerCommentId
+        ? post.comments.find(comment => comment.id === run.triggerCommentId) : undefined;
+      const parent = trigger?.parentCommentId
+        ? post.comments.find(comment => comment.id === trigger.parentCommentId) : undefined;
       attachments.push(...post.attachments);
-      if (run.triggerCommentId) {
-        const trigger = post.comments.find(comment => comment.id === run.triggerCommentId);
-        if (trigger) attachments.push(...trigger.attachments);
+      if (parent) attachments.push(...parent.attachments);
+      if (trigger) attachments.push(...trigger.attachments);
+      if (run.triggerType !== 'human_post_mention') {
+        postContext = '原动态：\n' + post.body;
+        if (parent) postContext += '\n\n被回复评论：\n' + parent.body;
       }
-      if (run.triggerType !== 'human_post_mention') prompt = '原动态：\n' + post.body + '\n\n用户留言：\n' + prompt;
     } else if (['comment', 'human_post_mention'].includes(run.triggerType)) {
       throw new Error('原动态不存在，无法回复');
     }
-    return { attachments, prompt };
+    const prompt = postContext ? postContext + '\n\n用户留言：\n' + run.promptText : run.promptText;
+    return { attachments, prompt, postContext };
   }
 
   private history(agent: Agent, run?: AgentRun) {
-    const direct = !!run && isDirectMessageRun(run);
-    const rows = this.db.prepare(`SELECT t.* FROM conversation_turns t
-      WHERE t.agent_id=? AND t.segment_index=? AND NOT EXISTS (
-        SELECT 1 FROM agent_runs r WHERE r.id=t.run_id
-          AND (r.trigger_type='direct_message' OR (r.trigger_type='approval_followup' AND r.post_id IS NULL))
-          AND (?=0 OR r.started_at IS NULL OR r.id=?)
-      ) ORDER BY t.created_at, t.rowid`).all(agent.id, agent.segmentIndex, Number(direct), run?.id ?? null);
-    const turns = turnsFromRows(this.db, rows);
-    return direct ? turns : turns.filter(turn => !turn.meta.directMessage);
+    const rows = this.db.prepare(`SELECT t.* FROM conversation_turns t LEFT JOIN agent_runs r ON r.id=t.run_id
+      WHERE t.agent_id=? AND t.segment_index=? AND t.run_id IS NOT ?
+        AND (? OR coalesce(r.trigger_type,'') NOT IN ('cron','cron_catch_up'))
+        AND NOT ((coalesce(r.trigger_type,'')='direct_message' OR
+          (coalesce(r.trigger_type,'')='approval_followup' AND r.post_id IS NULL)) AND r.started_at IS NULL)
+      ORDER BY t.created_at, t.rowid`).all(agent.id, agent.segmentIndex, run?.id ?? '', run ? 0 : 1);
+    return turnsFromRows(this.db, rows);
   }
 
   private async execute(run: AgentRun, signal: AbortSignal) {
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
     const log = runLog(this.db, this.sse, run);
+    const usage: RunUsage = {};
+    let toolCalls = 0;
+    let firstResponseMs: number | undefined;
+    const respond = (text: string) => { if (text.trim()) firstResponseMs ??= elapsed(); };
+    const ephemeralSession = run.triggerType === 'cron' || run.triggerType === 'cron_catch_up';
+    let accepted: PromptState | undefined;
+    const updates = ephemeralSession ? [] : pendingUpdates(this.db, run.agentId, 10);
     let status: RunStatus = 'failed';
     let error: string | null = null;
     try {
@@ -181,8 +199,8 @@ export class RunOrchestrator {
         return;
       }
       signal.throwIfAborted();
-      const { attachments, prompt } = this.context(run);
-      const turns = this.history(agent, run);
+      const { attachments, prompt, postContext } = this.context(run);
+      const turns = ephemeralSession ? [] : this.history(agent, run);
       const files = run.triggerType === 'direct_message' && !attachments.length
         ? referencedDocuments(prompt, turns) : attachments;
       const resolved = files.map(file => ({
@@ -191,35 +209,56 @@ export class RunOrchestrator {
       const documents = run.triggerType === 'direct_message'
         ? await documentExcerpts(resolved, signal, log.onStep) : undefined;
       signal.throwIfAborted();
-      const skills = this.skills.resolveForRun(agent, run.promptText);
+      const allowInlineInvocations = ['human_post_mention', 'comment', 'direct_message'].includes(run.triggerType);
+      const { equipped: skills, invoked } = this.skills.resolveGroups(agent, run.promptText, allowInlineInvocations);
       if (run.triggerType !== 'direct_message') {
         const turn = recordTurn(this.db, agent, 'user', prompt, run.id, attachments);
         this.sse.broadcast({ type: 'turn.created', data: turn });
       }
       const permissionMode = run.permissionOverride ?? agent.permissionMode;
       const executionCwd = agent.worktreeEnabled ? await this.worktrees.ensureReady(agent, signal) : agent.workspacePath;
+      const runtime = { ...agent, workspacePath: executionCwd,
+        ...(ephemeralSession && { sessionRef: null, rolloverSummary: '', contextUsage: null }) };
+      const runtimeKey = nativeSkillRuntimeKey(runtime);
+      const nativeSkill = allowInlineInvocations
+        ? await this.nativeSkills.resolveForRun(runtime, run.promptText, new Set([...skills, ...invoked].map(skill => skill.slug)))
+        : undefined;
+      signal.throwIfAborted();
       const { wslDistro } = agent.adapterConfig;
       const gitCwd = hostWorkspacePath(executionCwd, wslDistro);
       const captureGit = agent.adapterType === 'acp' || agent.worktreeEnabled || permissionMode !== 'safe_approval';
       const before = captureGit && gitCwd ? await snapshotGit(gitCwd, signal) : undefined;
       signal.throwIfAborted();
       const adapter = this.adapters[agent.adapterType];
-      const runtime = { ...agent, workspacePath: executionCwd };
       const mcp = !wslDistro && agent.adapterType !== 'pi_rpc'
         ? this.mcp.open(run, signal) : undefined;
       let result: AdapterRunResult;
       let draft: ScheduledDraft | undefined;
-      let sessionRef = agent.sessionRef;
+      const previous = ephemeralSession ? null : this.db.prepare('SELECT prompt_state_json FROM agents WHERE id=?').get(agent.id);
+      const promptState: PromptState | undefined = previous?.prompt_state_json ? JSON.parse(String(previous.prompt_state_json)) : undefined;
+      let sessionRef = runtime.sessionRef;
       const onSessionRef = (ref: string | null) => {
-        if ((signal.aborted && ref !== null) || sessionRef === ref) return;
-        this.db.prepare('UPDATE agents SET session_ref=?, updated_at=? WHERE id=?')
+        if (ephemeralSession || (signal.aborted && ref !== null) || sessionRef === ref) return;
+        this.db.prepare('UPDATE agents SET session_ref=?, prompt_state_json=NULL, context_usage_json=NULL, updated_at=? WHERE id=?')
           .run(ref, new Date().toISOString(), agent.id);
         sessionRef = ref;
         this.sse.broadcast({ type: 'agent.updated', data: this.agents.get(agent.id) });
       };
       try {
         result = await adapter.run({
-          agent: runtime, run, prompt, turns, signal, permissionMode, mcp, onSessionRef,
+          agent: runtime, run, turns, signal, permissionMode, mcp, ephemeralSession, promptState,
+          onSessionRef: ephemeralSession ? undefined : onSessionRef, invokedSkills: invoked,
+          backgroundUpdates: updates.filter(update => !run.postId || update.postId !== run.postId).map(update => update.text),
+          onUsage: update => {
+            Object.assign(usage, update.usage);
+            if (ephemeralSession || this.shutdown.signal.aborted) return;
+            const context = { ...update.context, measuredAt: new Date().toISOString(), segmentIndex: agent.segmentIndex };
+            const changed = this.db.prepare(`UPDATE agents SET context_usage_json=? WHERE id=? AND segment_index=?
+              AND session_ref IS ?`).run(JSON.stringify(context), agent.id, agent.segmentIndex, sessionRef);
+            if (changed.changes) this.sse.broadcast({ type: 'agent.updated', data: this.agents.get(agent.id) });
+          },
+          prompt: nativeSkill ? run.promptText : prompt, postContext: nativeSkill ? postContext : undefined, nativeSkill,
+          onNativeCommands: ephemeralSession ? undefined : commands => this.nativeSkills.recordRuntimeCommands(agent.id, runtimeKey, commands),
           requestApproval: (plan, requestSignal) => {
             requestSignal.throwIfAborted();
             if (isDirectMessageRun(run)) {
@@ -232,17 +271,19 @@ export class RunOrchestrator {
             if (postId && run.postId && agent.lifecycleStatus === 'active') this.feed.setPostAttention(postId, true);
             return decision;
           },
-          onSessionDiscarded: ref => { if (!agent.sessionRef && sessionRef === ref) onSessionRef(null); },
-          onStep: log.onStep, onLog: log.onLog,
+          onSessionDiscarded: ephemeralSession ? undefined : ref => { if (!agent.sessionRef && sessionRef === ref) onSessionRef(null); },
+          onStep: step => { toolCalls++; respond(step); log.onStep(step); },
+          onLog: text => { respond(text); log.onLog(text); },
           attachments: resolved, documents, skills,
         });
       } finally {
         if (mcp) draft = this.mcp.revoke(mcp.token);
       }
+      Object.assign(usage, result.usage);
+      respond(result.replyText);
       signal.throwIfAborted();
       if (result.sessionRef !== undefined) onSessionRef(result.sessionRef);
-      const cron = run.triggerType === 'cron' || run.triggerType === 'cron_catch_up';
-      if (cron && isNoUpdateResponse(result.replyText)) {
+      if (ephemeralSession && isNoUpdateResponse(result.replyText)) {
         if (draft && this.approvals.forRun(run.id)?.postId === draft.postId) {
           this.feed.finishScheduledApproval(agent.id, draft.postId);
         }
@@ -257,12 +298,14 @@ export class RunOrchestrator {
         result.evidence = mergeEvidence(result.evidence, git);
       }
       status = this.publish(agent, run, result, draft);
+      if (!ephemeralSession && sessionRef) accepted = { ...promptRevision({ agent, skills, permissionMode, mcp }), sessionRef };
     } catch (err) {
       if (signal.aborted) status = 'cancelled';
       else error = err instanceof Error ? err.message : String(err);
     } finally {
       log.close();
-      this.finish(run, status, error);
+      this.finish(run, status, error, { ...usage, toolCalls, firstResponseMs, durationMs: elapsed() },
+        updates.map(update => update.id), accepted);
     }
   }
 
@@ -302,6 +345,9 @@ export class RunOrchestrator {
         ...draft?.update, body, evidence: mergeEvidence(draft?.update?.evidence, evidence), source,
       }, draft?.postId).id;
     }
+    if (run.triggerType === 'cron' || run.triggerType === 'cron_catch_up') {
+      recordBackground(this.db, 'cron', agent.id, run.id, postId, body, mergeEvidence(draft?.update?.evidence, evidence));
+    }
     if (!run.postId) this.db.prepare('UPDATE agent_runs SET post_id=? WHERE id=?').run(postId, run.id);
     const turn = recordTurn(this.db, agent, 'assistant', body, run.id, [], result.meta);
     this.sse.broadcast({ type: 'turn.created', data: turn });
@@ -316,11 +362,17 @@ export class RunOrchestrator {
     return 'succeeded';
   }
 
-  private finish(run: AgentRun, status: RunStatus, error: string | null) {
+  private finish(run: AgentRun, status: RunStatus, error: string | null, usage: RunUsage,
+    delivered: string[], accepted?: PromptState) {
     const unread = status === 'succeeded' && isDirectMessageRun(run);
     const { ended, expired } = transaction(this.db, () => {
-      const row = this.db.prepare(`UPDATE agent_runs SET status=?, finished_at=?, error_message=?
-        WHERE id=? RETURNING *`).get(status, new Date().toISOString(), error, run.id);
+      if (status === 'succeeded' || status === 'awaiting_approval') {
+        syncUpdates(this.db, run.agentId, delivered);
+        if (accepted) this.db.prepare(`UPDATE agents SET prompt_state_json=? WHERE id=? AND segment_index=? AND session_ref=?`)
+          .run(JSON.stringify(accepted), run.agentId, accepted.segmentIndex, accepted.sessionRef);
+      }
+      const row = this.db.prepare(`UPDATE agent_runs SET status=?, finished_at=?, error_message=?, usage_json=?
+        WHERE id=? RETURNING *`).get(status, new Date().toISOString(), error, JSON.stringify(usage), run.id);
       const expired = status === 'awaiting_approval' || status === 'succeeded' ? undefined : this.approvals.expire(run.id);
       const runtime = status === 'failed' ? 'error' : this.approvals.hasPending(run.agentId) ? 'awaiting_approval' : 'idle';
       this.db.prepare('UPDATE agents SET runtime_status=?, updated_at=? WHERE id=?')
@@ -366,36 +418,47 @@ export class RunOrchestrator {
     return this.agents.get(id);
   }
 
-  async rollover(id: string) {
+  private async withRollover<Result>(id: string, action: (agent: Agent) => Promise<Result>) {
     const agent = this.agents.get(id);
-    if (agent.runtimeStatus === 'running' || this.active.has(id) || this.rollovers.has(id)) {
+    if (agent.runtimeStatus === 'running' || this.active.has(id) || this.rollovers.has(id) || isWorkspaceChanging(this.db, id)) {
       throw new HttpError(409, '运行中无法切段');
     }
     if (this.db.prepare(`SELECT 1 FROM agent_runs WHERE agent_id=? AND status='queued'
       AND trigger_type='direct_message'`).get(id)) throw new HttpError(409, '私聊消息排队中，暂时无法切段');
-    this.onUserActivity?.(id);
-    const turns = this.history(agent);
-    const content = turns.length
-      ? turns.slice(-12).map(t => t.role + '：' + t.content.replace(/\s+/g, ' ').trim().slice(0, 150)).join('\n')
-      : agent.rolloverSummary || '此前暂无对话记录。';
-    const work = (async () => {
-      await this.adapters.acp.disposeAgent?.(id);
-      this.shutdown.signal.throwIfAborted();
-      const turn = transaction(this.db, () => {
-        this.db.prepare(`UPDATE agents SET rollover_summary=?, session_ref=NULL, segment_index=segment_index+1,
-          updated_at=? WHERE id=?`).run(content, new Date().toISOString(), id);
-        return recordTurn(this.db, this.agents.get(id), 'system', content, null, [], { rollover: true });
-      });
-      this.sse.broadcast({ type: 'turn.created', data: turn });
-      const updated = this.agents.get(id);
-      this.sse.broadcast({ type: 'agent.updated', data: updated });
-      return updated;
-    })().finally(() => {
+    const work = action(agent).finally(() => {
       this.rollovers.delete(id);
       this.wake();
     });
     this.rollovers.set(id, work);
     return work;
+  }
+
+  previewRollover(id: string) {
+    return this.withRollover(id, agent => {
+      const input = handoffInput(agent, this.history(agent), pendingUpdates(this.db, id).map(update => update.text));
+      return previewHandoff(agent, input, this.adapters[agent.adapterType], this.shutdown.signal);
+    });
+  }
+
+  rollover(id: string, summary?: string) {
+    return this.withRollover(id, async agent => {
+      this.onUserActivity?.(id);
+      const updates = pendingUpdates(this.db, id);
+      const content = summary ?? fallbackSummary(handoffInput(agent, this.history(agent), updates.map(update => update.text)));
+      await this.adapters.acp.disposeAgent?.(id);
+      this.shutdown.signal.throwIfAborted();
+      const turn = transaction(this.db, () => {
+        this.db.prepare(`UPDATE agents SET rollover_summary=?, session_ref=NULL, segment_index=segment_index+1,
+          prompt_state_json=NULL, context_usage_json=NULL, updated_at=? WHERE id=?`).run(content, new Date().toISOString(), id);
+        syncUpdates(this.db, id, updates.map(update => update.id));
+        return recordTurn(this.db, this.agents.get(id), 'system', content, null, [], { rollover: true });
+      });
+      this.sse.broadcast({ type: 'turn.created', data: turn });
+      const updated = this.agents.get(id);
+      this.nativeSkills.clear(id);
+      this.sse.broadcast({ type: 'agent.updated', data: updated });
+      return updated;
+    });
   }
 
   async waitForIdle() {

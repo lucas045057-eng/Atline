@@ -55,7 +55,11 @@ const selectAgent = `SELECT a.*, (
   SELECT json_group_array(handle ORDER BY rowid) FROM agent_handle_aliases WHERE agent_id=a.id
 ) AS handle_aliases, (
   SELECT json_group_array(skill_id ORDER BY added_at, rowid) FROM agent_skills WHERE agent_id=a.id
-) AS skill_ids, ac.config_json AS autonomous_config_json
+) AS skill_ids, (
+  SELECT count(*) FROM conversation_turns WHERE agent_id=a.id AND segment_index=a.segment_index AND role IN ('user','assistant')
+) AS segment_turn_count, (
+  SELECT count(*) FROM background_updates WHERE agent_id=a.id AND synced_at IS NULL
+) AS pending_background_count, ac.config_json AS autonomous_config_json
 FROM agents a LEFT JOIN agent_autonomous_configs ac ON ac.agent_id = a.id`;
 
 function agentFromRow(row: Row): Agent {
@@ -68,6 +72,8 @@ function agentFromRow(row: Row): Agent {
     runtimeStatus: row.runtime_status, workspacePath: row.workspace_path, permissionMode: row.permission_mode,
     worktreeEnabled: Boolean(row.worktree_enabled), worktreePath: row.worktree_path,
     worktreeBranch: row.worktree_branch, worktreeBaseRef: row.worktree_base_ref,
+    contextUsage: JSON.parse(String(row.context_usage_json ?? null)),
+    segmentTurnCount: row.segment_turn_count, pendingBackgroundCount: row.pending_background_count,
     sessionRef: row.session_ref, segmentIndex: row.segment_index, rolloverSummary: row.rollover_summary,
     systemPrompt: row.system_prompt, adapterConfig: config(row), skillIds: JSON.parse(String(row.skill_ids)),
     cronExpr: row.cron_expr, cronPrompt: row.cron_prompt, cronEnabled: Boolean(row.cron_enabled),
@@ -78,6 +84,7 @@ function agentFromRow(row: Row): Agent {
 
 export function runFromRow(row: Row): AgentRun {
   return AgentRunSchema.parse({
+    usage: JSON.parse(String(row.usage_json ?? null)),
     id: row.id, agentId: row.agent_id, triggerType: row.trigger_type, postId: row.post_id,
     triggerCommentId: row.trigger_comment_id, promptText: row.prompt_text, status: row.status,
     currentStep: row.current_step, logTail: row.log_tail, errorMessage: row.error_message,
@@ -275,10 +282,12 @@ export class AgentService {
     // A client echoing the old session must not restore an ACP allow_always grant after a downgrade.
     if (revokedTrust || (resetSession && changes.sessionRef === undefined)) a.sessionRef = null;
     AgentSchema.parse(a);
+    const clearState = executionChanged || changedBranch || toggled;
     this.db.prepare(`UPDATE agents SET handle=?,display_name=?,avatar=?,bio=?,category=?,adapter_type=?,
         workspace_path=?,permission_mode=?,session_ref=?,system_prompt=?,adapter_config_json=?,
         cron_expr=?,cron_prompt=?,cron_enabled=?,cron_catch_up_enabled=?,updated_at=?,
         worktree_enabled=?,worktree_path=?,worktree_branch=?,
+        ${clearState ? 'prompt_state_json=NULL, context_usage_json=NULL,' : ''}
         worktree_base_ref=? WHERE id=?`).run(
       a.handle, a.displayName, a.avatar, a.bio, a.category, a.adapterType, a.workspacePath,
       a.permissionMode, this.sessionRef(a, id), a.systemPrompt, JSON.stringify(a.adapterConfig), a.cronExpr,

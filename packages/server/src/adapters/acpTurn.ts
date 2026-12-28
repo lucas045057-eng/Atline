@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { inferProviderId, permissionRank, type PermissionMode } from '@z/shared';
+import { inferProviderId, permissionRank, type NativeSkill, type PermissionMode } from '@z/shared';
 import type {
   RequestPermissionRequest, RequestPermissionResponse, SessionUpdate, ToolCallUpdate, WriteTextFileRequest,
 } from '@agentclientprotocol/sdk';
@@ -57,6 +57,10 @@ export class AcpTurn {
   }
 
   close() { this.end.abort(); }
+
+  reportCommands(skills: NativeSkill[]) {
+    if (!this.signal.aborted) this.ctx.onNativeCommands?.(skills);
+  }
 
   private redact(text: string) { return text.replaceAll(this.secret, '[redacted]'); }
 

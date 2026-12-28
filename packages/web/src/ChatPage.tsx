@@ -3,16 +3,18 @@ import {
   EvidenceBundleSchema, inferProviderId, type Agent, type AgentRun, type ChatDetail, type ChatSummary,
   type ConversationTurn, type ProviderId, type SendDirectMessageResult, type Skill, type SseEvent,
 } from '@z/shared';
-import { ChevronDown, ChevronLeft, MessageCirclePlus, Search, Send, Square, UserRound, X } from 'lucide-react';
+import { ArrowDown, ChevronDown, ChevronLeft, MessageCirclePlus, Search, Send, Square, UserRound, X } from 'lucide-react';
 import { agentNameMatcher } from './agentNames';
 import { errorText, patch, post } from './api';
 import { ApprovalCard } from './ApprovalCard';
 import { Attachments } from './Attachments';
 import { BookmarkButton } from './BookmarkButton';
 import { useComposerFiles, useComposerPicker } from './composerFields';
+import { ContextStrip } from './ContextGovernance';
 import { EmptyState } from './EmptyState';
 import { Evidence } from './Evidence';
-import { Markdown } from './Markdown';
+import { GlassTabs, type GlassTabItem } from './GlassTabs';
+import { ExternalLink, Markdown } from './Markdown';
 import { hasModelChanges, modelConfigPatch, ModelPicker, validateModelField, type ModelFields } from './ModelPicker';
 import { NewChatDialog } from './NewChatDialog';
 import { chatHref, Link } from './navigation';
@@ -20,6 +22,7 @@ import { isLiveRun } from './realtime';
 import { agentToolLabel, CopyButton, LiveAvatar, Modal, ModalExit, Status } from './ui';
 import { useCardAction } from './useCardAction';
 import { pruneChatDrafts, useChatDraft } from './useChatDraft';
+import { useNativeSkills } from './useNativeSkills';
 import { useSeen } from './useSeen';
 import './agents.css';
 import './moment.css';
@@ -187,7 +190,82 @@ function ChatModelModal({ agent, providerId, activeRuns, onEvent, onClose }: {
   </Modal>;
 }
 
-function ChatHeader({ agent, activeRuns, onEvent }: Pick<ChatDetail, 'agent' | 'activeRuns'> & { onEvent: OnEvent }) {
+type View = 'chat' | 'files' | 'handoffs';
+
+function isHandoffTurn(turn: ConversationTurn) {
+  return turn.role === 'system' && (Boolean(turn.meta.rollover) || turn.content.length > 140 || turn.content.includes('\n'));
+}
+
+function Handoff({ turn, agents }: { turn: ConversationTurn; agents: Agent[] }) {
+  const [open, setOpen] = useState(false);
+  const preview = turn.content.replace(/^[#>\s-]+/, '').replace(/[*_~`]/g, '').replace(/\s+/g, ' ');
+  return <section className="chat-handoff">
+    <div className="chat-card-line">
+      <strong>第 {turn.segmentIndex} 段交接摘要</strong>
+      {!open && <span className="truncate">{preview}</span>}
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '收起' : '展开'}</button>
+    </div>
+    {open && <><Markdown body={turn.content} agents={agents} /><CopyButton label="复制摘要" text={turn.content} /></>}
+  </section>;
+}
+
+function collectFiles(turns: ConversationTurn[]) {
+  const newestFirst = [...turns].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+  return newestFirst.flatMap(turn => {
+    const evidence = turn.meta.evidence ? EvidenceBundleSchema.safeParse(turn.meta.evidence) : null;
+    const entries = evidence?.success
+      ? [...(evidence.data.filesChanged ?? []), ...(evidence.data.artifacts ?? [])] : [];
+    const count = turn.attachments.length + entries.length;
+    return count ? [{ turn, entries, count }] : [];
+  });
+}
+
+function FilePanel({ groups, agent }: { groups: ReturnType<typeof collectFiles>; agent: Agent }) {
+  if (!groups.length) return <p className="chat-panel-empty">本次私聊还没有交换文件或图片</p>;
+  return groups.map(({ turn, entries }) => <section key={turn.id} className="chat-file-row">
+    <div className="chat-card-line">
+      <strong>{turn.role === 'user' ? '我' : agent.displayName}</strong><Timestamp iso={turn.createdAt} />
+    </div>
+    <Attachments attachments={turn.attachments} />
+    {entries.map((entry, index) => {
+      const file = typeof entry === 'string' ? { path: entry, url: entry } : entry;
+      const name = file.title || file.name || file.path || file.url || JSON.stringify(entry);
+      const url = file.url || file.path;
+      return <div key={index} className="chat-file-entry">
+        {url && /^https?:\/\//i.test(url) && URL.canParse(url)
+          ? <ExternalLink href={url}>{name}</ExternalLink> : <code>{name}</code>}
+        {file.path && name !== file.path && <code>{file.path}</code>}
+      </div>;
+    })}
+  </section>);
+}
+
+type Summary = Pick<ConversationTurn, 'id' | 'segmentIndex' | 'content'> & { createdAt?: string };
+
+function collectHandoffs(turns: ConversationTurn[], segmentIndex: number, summary: Agent['rolloverSummary']) {
+  const items: Summary[] = turns.filter(isHandoffTurn).reverse();
+  const content = summary?.trim();
+  if (content && !items.some(item => item.content.trim() === content)) {
+    items.unshift({ id: 'agent-summary', segmentIndex, content });
+  }
+  return items.sort((left, right) => right.segmentIndex - left.segmentIndex);
+}
+
+function HandoffPanel({ items, segmentIndex, agents }: { items: Summary[]; segmentIndex: number; agents: Agent[] }) {
+  if (!items.length) return <p className="chat-panel-empty">当前第 {segmentIndex} 段，还没有切段交接记录</p>;
+  return items.map(item => <article key={item.id} className="chat-handoff-card">
+    <div className="chat-card-line">
+      <strong>第 {item.segmentIndex} 段交接单</strong>
+      {item.createdAt && <Timestamp iso={item.createdAt} />}
+    </div>
+    <Markdown body={item.content} agents={agents} />
+    <CopyButton label="复制摘要" text={item.content} />
+  </article>);
+}
+
+function ChatHeader({ agent, activeRuns, onEvent, view, tabs, onView }: Pick<ChatDetail, 'agent' | 'activeRuns'> & {
+  onEvent: OnEvent; view: View; tabs: GlassTabItem<View>[]; onView: (view: View) => void;
+}) {
   const { pending, error, execute } = useCardAction();
   const [pickingModel, setPickingModel] = useState(false);
   const providerId = inferProviderId(agent);
@@ -219,6 +297,9 @@ function ChatHeader({ agent, activeRuns, onEvent }: Pick<ChatDetail, 'agent' | '
         </div>
       </div>
     </div>
+    <GlassTabs label="私聊视图" items={tabs} value={view} onChange={onView} />
+    <ContextStrip agent={agent} busy={Boolean(run) || pending}
+      onUpdated={updated => onEvent({ type: 'agent.updated', data: updated })} />
     {error && <p role="alert" className="error">{error}</p>}
     {pickingModel && canPickModel && <ChatModelModal agent={agent} providerId={providerId} activeRuns={activeRuns}
       onEvent={onEvent} onClose={() => setPickingModel(false)} />}
@@ -234,7 +315,8 @@ const Message = memo(function Message({ turn, agents, onEvent, unread }: {
     await post('/api/agents/' + encodeURIComponent(agentId) + '/chat/read', { runId });
     onEvent({ type: 'chat.unread', data: { agentId, runId, unread: false } });
   });
-  if (turn.role === 'system') return <p className="chat-system">{turn.content}</p>;
+  if (turn.role === 'system') return isHandoffTurn(turn)
+    ? <Handoff turn={turn} agents={agents} /> : <p className="chat-system">{turn.content}</p>;
   const evidence = turn.role === 'assistant' && EvidenceBundleSchema.safeParse(turn.meta.evidence);
   return <article className={'chat-message ' + turn.role} aria-label={turn.role === 'user' ? '我' : '助手'}>
     <div className="chat-bubble" ref={bubbleRef}>
@@ -252,15 +334,21 @@ const Message = memo(function Message({ turn, agents, onEvent, unread }: {
 });
 
 function LiveMessage({ run }: { run: AgentRun }) {
+  const [open, setOpen] = useState(true);
   const log = useRef<HTMLPreElement>(null);
   const following = useRef(true);
   useLayoutEffect(() => {
     if (log.current && following.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [run.logTail]);
-  return <div className="moment-run chat-stream">
-    <strong>{run.status === 'queued' ? '排队中' : run.status === 'awaiting_approval' ? '等待审批' : '正在执行'}</strong>
+  }, [run.logTail, open]);
+  return <div className="chat-stream">
+    <div className="chat-card-line">
+      <strong>{run.status === 'queued' ? '排队中' : run.status === 'awaiting_approval' ? '等待审批' : '正在执行'}</strong>
+      {run.logTail && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? '收起日志' : '展开日志'}
+      </button>}
+    </div>
     {run.currentStep && <span>{run.currentStep}</span>}
-    {run.logTail && <pre ref={log} tabIndex={0} onScroll={({ currentTarget: box }) => {
+    {open && run.logTail && <pre ref={log} tabIndex={0} onScroll={({ currentTarget: box }) => {
       following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 20;
     }}>{run.logTail}</pre>}
   </div>;
@@ -274,35 +362,51 @@ function Transcript({ detail, agents, unreadRunId, onEvent }: {
   const following = useRef(true);
   const items = useMemo(() => [...turns, ...approvals].sort((a, b) =>
     Date.parse(a.createdAt) - Date.parse(b.createdAt)), [turns, approvals]);
+  const content = useRef<HTMLDivElement>(null);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const updatePosition = useCallback(() => {
+    const node = box.current;
+    if (!node) return;
+    const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
+    following.current = distance < 60;
+    setAwayFromBottom(distance > 180);
+  }, []);
   const follow = useCallback(() => {
     if (box.current && following.current) box.current.scrollTop = box.current.scrollHeight;
-  }, []);
+    updatePosition();
+  }, [updatePosition]);
   useLayoutEffect(follow, [follow, items, activeRuns]);
   useLayoutEffect(() => {
-    // The transcript shrinks when the composer grows or the phone rotates.
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(follow);
     observer.observe(box.current!);
+    observer.observe(content.current!);
     return () => observer.disconnect();
   }, [follow]);
   let segment: number | undefined;
-  return <div role="log" aria-label="私聊记录" className="chat-transcript" ref={box}
-    onLoadCapture={follow} onScroll={({ currentTarget: node }) => {
-      following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 60;
-    }}>
-    {!items.length && !activeRuns.length && <EmptyState kind="chat">给 {detail.agent.displayName} 发第一条消息吧。</EmptyState>}
-    {items.map(item => {
-      if (!('role' in item)) return <ApprovalCard key={item.id} approval={item} onEvent={onEvent} />;
-      const divider = segment !== item.segmentIndex;
-      segment = item.segmentIndex;
-      return <Fragment key={item.id}>
-        {divider && <p className="chat-segment">第 {segment} 段对话</p>}
-        <Message turn={item} agents={agents} onEvent={onEvent}
-          unread={item.role === 'assistant' && item.runId === unreadRunId} />
-      </Fragment>;
-    })}
-    {activeRuns.filter(isLiveRun).map(run => <LiveMessage key={run.id} run={run} />)}
-  </div>;
+  return <>
+    <div role="log" aria-label="私聊记录" className="chat-transcript" ref={box}
+      onLoadCapture={follow} onScroll={updatePosition}>
+      <div ref={content} className="chat-transcript-content">
+        {!items.length && !activeRuns.length && <EmptyState kind="chat">给 {detail.agent.displayName} 发第一条消息吧。</EmptyState>}
+        {items.map(item => {
+          if (!('role' in item)) return <ApprovalCard key={item.id} approval={item} onEvent={onEvent} />;
+          const divider = segment !== item.segmentIndex;
+          segment = item.segmentIndex;
+          return <Fragment key={item.id}>
+            {divider && <p className="chat-segment">第 {segment} 段对话</p>}
+            <Message turn={item} agents={agents} onEvent={onEvent}
+              unread={item.role === 'assistant' && item.runId === unreadRunId} />
+          </Fragment>;
+        })}
+        {activeRuns.filter(isLiveRun).map(run => <LiveMessage key={run.id} run={run} />)}
+      </div>
+    </div>
+    {awayFromBottom && <button type="button" className="chat-jump-bottom" onClick={() => {
+      following.current = true;
+      follow();
+    }}><ArrowDown size={16} aria-hidden="true" />回到底部</button>}
+  </>;
 }
 
 function draggingFiles({ dataTransfer }: DragEvent) {
@@ -316,13 +420,22 @@ function blockFileNavigation(event: DragEvent) {
   event.dataTransfer.dropEffect = 'none';
 }
 
-function ChatComposer({ agent, skills, onEvent }: { agent: Agent; skills: Skill[]; onEvent: OnEvent }) {
+function ChatComposer({ agent, skills, onEvent, onSent }: {
+  agent: Agent; skills: Skill[]; onEvent: OnEvent; onSent: () => void;
+}) {
   const draft = useChatDraft(agent.id);
   const { body, sending, error, revision } = draft.state;
   const [dragging, setDragging] = useState(false);
   const archived = agent.lifecycleStatus === 'archived';
   const disabled = archived || sending;
-  const picker = useComposerPicker({ body, setBody: value => draft.update({ body: value }), disabled, skills });
+  const native = useNativeSkills(archived ? [] : [agent]);
+  const picker = useComposerPicker({
+    body, setBody: value => draft.update({ body: value }), disabled, skills,
+    nativeSkills: native.skills, onRefreshNativeSkills: native.refresh, loading: native.loading,
+  });
+  const invocation = picker.nativeInvoked
+    ? (picker.invoked ? '将调用 Z 技能 ' + picker.invoked + ' · 原生技能 ' : '将调用原生技能 ') + picker.nativeInvoked
+    : picker.invoked && '将调用 ' + picker.invoked;
   const { files, upload, uploading, previews, uploadButton } = useComposerFiles(
     disabled, error => draft.update({ error }), draft);
   const canSend = !disabled && !uploading && Boolean(body.trim() || files.length);
@@ -342,6 +455,7 @@ function ChatComposer({ agent, skills, onEvent }: { agent: Agent; skills: Skill[
         '/api/agents/' + encodeURIComponent(agent.id) + '/messages', payload);
       // A fast run may have finished on the SSE stream before this queued response arrives.
       onEvent({ type: 'turn.created', data: turn });
+      onSent();
       // A different window may already be editing the next message. Each upload
       // can only be claimed once, even if it was kept in that newer draft.
       draft.update(current => {
@@ -384,9 +498,9 @@ function ChatComposer({ agent, skills, onEvent }: { agent: Agent; skills: Skill[
       <div className="composer-bar">
         {uploadButton}
         {picker.buttons}
-        <span className={'recipient' + (picker.invoked ? ' addressed' : '')} aria-live="polite">
+        <span className={'recipient' + (invocation ? ' addressed' : '')} aria-live="polite">
           {archived ? '已归档，暂时不能发送消息。' : uploading ? '附件上传中…'
-            : picker.invoked ? '将调用 ' + picker.invoked
+            : invocation ? invocation
             : agent.skillIds.length ? '常驻 ' + agent.skillIds.length + ' 个技能'
             : <span className="chat-shortcut">Enter 发送，Shift + Enter 换行</span>}
         </span>
@@ -394,6 +508,31 @@ function ChatComposer({ agent, skills, onEvent }: { agent: Agent; skills: Skill[
       </div>
     </div>
   </form>;
+}
+
+function Conversation({ detail, agents, skills, onEvent, unreadRunId }: {
+  detail: ChatDetail; agents: Agent[]; skills: Skill[]; onEvent: OnEvent; unreadRunId?: string;
+}) {
+  const [view, setView] = useState<View>('chat');
+  const { agent, turns, activeRuns } = detail;
+  const { segmentIndex, rolloverSummary } = agent;
+  const groups = useMemo(() => collectFiles(turns), [turns]);
+  const handoffs = useMemo(() => collectHandoffs(turns, segmentIndex, rolloverSummary), [turns, segmentIndex, rolloverSummary]);
+  const tabs: GlassTabItem<View>[] = [
+    { id: 'chat', label: '对话' },
+    { id: 'files', label: '文件', count: groups.reduce((total, group) => total + group.count, 0) },
+    { id: 'handoffs', label: '交接', count: handoffs.length },
+  ];
+  return <section className="chat-conversation" aria-label={'与' + agent.displayName + '私聊'}>
+    <ChatHeader agent={agent} activeRuns={activeRuns} onEvent={onEvent} tabs={tabs} view={view} onView={setView} />
+    <div key={view} role="tabpanel" aria-label={tabs.find(item => item.id === view)?.label}
+      className={view === 'chat' ? 'chat-transcript-wrap' : 'chat-panel'}>
+      {view === 'chat' && <Transcript detail={detail} agents={agents} onEvent={onEvent} unreadRunId={unreadRunId} />}
+      {view === 'files' && <FilePanel groups={groups} agent={agent} />}
+      {view === 'handoffs' && <HandoffPanel items={handoffs} segmentIndex={segmentIndex} agents={agents} />}
+    </div>
+    <ChatComposer agent={agent} skills={skills} onEvent={onEvent} onSent={() => setView('chat')} />
+  </section>;
 }
 
 export function ChatPage({ agentId, agents, chats, detail, skills = [], onEvent, onCreate }: ChatPageProps) {
@@ -409,12 +548,8 @@ export function ChatPage({ agentId, agents, chats, detail, skills = [], onEvent,
         {chats.length ? '选择已有的对话，或与 Agent 开始新聊天。' : '接入一个 Agent，开始你的第一次私聊。'}
       </EmptyState>
     </div> : detail?.agent.id !== agentId ? <p className="loading" role="status">正在读取私聊…</p>
-      : <section key={agentId} className="chat-conversation" aria-label={'与' + detail.agent.displayName + '私聊'}>
-        <ChatHeader agent={detail.agent} activeRuns={detail.activeRuns} onEvent={onEvent} />
-        <Transcript detail={detail} agents={agents} onEvent={onEvent}
-          unreadRunId={chats.find(chat => chat.agent.id === agentId)?.unreadRunId} />
-        <ChatComposer agent={detail.agent} skills={skills} onEvent={onEvent} />
-      </section>}
+      : <Conversation key={agentId} detail={detail} agents={agents} skills={skills} onEvent={onEvent}
+          unreadRunId={chats.find(chat => chat.agent.id === agentId)?.unreadRunId} />}
     {choosing && <NewChatDialog chats={chats} onClose={() => setChoosing(false)} onCreate={onCreate} />}
   </div>;
 }

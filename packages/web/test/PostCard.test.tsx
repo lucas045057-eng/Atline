@@ -8,6 +8,10 @@ import { snapshot } from '../src/realtime';
 import { agent, makePost, settings } from './fixtures';
 import { mockVisibility } from './visibility';
 
+vi.mock('../src/useNativeSkills', () => ({
+  useNativeSkills: () => ({ skills: [], loading: false, refresh: vi.fn() }),
+}));
+
 const now = '2026-12-19T01:30:00.000Z';
 const approval: ApprovalRequest = {
   id: 'ap1', postId: 'p1', agentId: 'a1', commentId: null, runId: null, status: 'pending',
@@ -17,7 +21,7 @@ const approval: ApprovalRequest = {
 const run: AgentRun = {
   id: 'r1', postId: 'p1', agentId: 'a1', triggerType: 'comment', triggerCommentId: null,
   promptText: '执行检查', status: 'running', currentStep: '校对文档', logTail: '初始日志',
-  errorMessage: null, permissionOverride: null, startedAt: now, finishedAt: null, createdAt: now,
+  errorMessage: null, permissionOverride: null, usage: null, startedAt: now, finishedAt: null, createdAt: now,
 };
 const comment: Comment = {
   id: 'c1', postId: 'p1', isBookmarked: false, isHidden: false, parentCommentId: null, authorType: 'agent', authorAgentId: 'a1',
@@ -291,6 +295,81 @@ describe('动态卡片', () => {
     expect(screen.queryByText('确认完成')).toBeNull();
   });
 
+  it('pairs the live agent avatar and human avatar with a single accessible profile link', () => {
+    const { container } = show({ comments: [{ ...comment, body: '完成' }, humanComment] }, true);
+    const avatar = container.querySelector('#comment-c1 a.moment-comment-avatar');
+    expect(avatar).toHaveAttribute('href', '/agents/a1');
+    expect(avatar).toHaveAttribute('aria-hidden', 'true');
+    expect(avatar).toHaveAttribute('tabindex', '-1');
+    expect(avatar).toHaveTextContent('🌿');
+    expect(avatar?.querySelector('.status-dot')).toHaveAttribute('aria-label', '空闲');
+    const thread = within(screen.getByRole('region', { name: '评论区' }));
+    expect(thread.getByRole('link')).toHaveAccessibleName('常春藤');
+    expect(thread.getByText('@ivy')).toBeVisible();
+    expect(container.querySelector('#comment-c2 .moment-comment-avatar')).toHaveTextContent('🌱');
+  });
+
+  it('orders roots and siblings by time, keeping each branch together and stopping the rail between roots', () => {
+    const { container } = show({ comments: [
+      { ...humanComment, createdAt: '2026-12-19T01:31:00.000Z' },
+      comment,
+      { ...comment, id: 'c6', parentCommentId: 'c1', createdAt: '2026-12-19T01:33:00.000Z' },
+      { ...comment, id: 'c4', parentCommentId: 'c1', createdAt: '2026-12-19T01:33:00.000Z' },
+      { ...comment, id: 'c3', parentCommentId: 'c1', createdAt: '2026-12-19T01:32:00.000Z' },
+      { ...humanComment, id: 'c5', parentCommentId: 'c3', createdAt: '2026-12-19T01:34:00.000Z' },
+    ] }, true);
+    const rows = Array.from(container.querySelectorAll('.moment-comment'));
+    expect(rows.map(row => row.id)).toEqual([
+      'comment-c1', 'comment-c3', 'comment-c5', 'comment-c6', 'comment-c4', 'comment-c2',
+    ]);
+    expect(rows.map(row => !!row.querySelector('.moment-thread-line'))).toEqual([true, true, true, true, false, false]);
+    expect(container.querySelector('#comment-c5 .moment-reply-to')).toHaveTextContent('回复 常春藤');
+  });
+
+  it('counts only direct replies beside the bookmark and focuses the avatar-prefixed quick reply', async () => {
+    const { container, user } = show({ comments: [
+      comment, { ...humanComment, parentCommentId: 'c1' }, { ...comment, id: 'c3', parentCommentId: 'c2' },
+    ] }, true);
+    const actions = within(container.querySelector<HTMLElement>('#comment-c1 .moment-comment-actions')!);
+    const reply = actions.getByRole('button', { name: '回复' });
+    expect(reply).toHaveTextContent('1');
+    expect(actions.getByRole('button', { name: '收藏评论' })).toBeVisible();
+    await user.click(reply);
+    expect(container.querySelector('#comment-c1 .moment-reply-row .avatar')).toHaveTextContent('🌱');
+    const trigger = screen.getByRole('button', { name: '写回复' });
+    expect(trigger).toHaveTextContent('发布你的回复');
+    await user.click(trigger);
+    const editor = screen.getByLabelText('写评论');
+    expect(editor).toHaveFocus();
+    expect(editor.closest('.moment-reply-row')?.querySelector('.avatar')).toHaveTextContent('🌱');
+    expect(screen.queryByRole('button', { name: '写回复' })).toBeNull();
+  });
+
+  it('keeps a muted avatar and rail from a hidden agent to a visible reply', () => {
+    const { container } = show({ comments: [
+      { ...comment, isHidden: true }, { ...humanComment, parentCommentId: 'c1' },
+    ] }, true);
+    expect(container.querySelector('#comment-c1 > header')).toHaveTextContent('已隐藏 常春藤 的一条回复 · 显示');
+    expect(container.querySelector('#comment-c1 .muted-avatar')).toHaveTextContent('🌿');
+    expect(container.querySelector('#comment-c1 .moment-thread-line')).toBeInTheDocument();
+    expect(screen.queryByText('确认完成')).toBeNull();
+    expect(screen.getByText('继续整理')).toBeVisible();
+  });
+
+  it('treats a missing parent as a root and renders each member of a cycle once', () => {
+    const { container } = show({ comments: [
+      { ...comment, parentCommentId: 'missing' },
+      { ...humanComment, parentCommentId: 'c3' },
+      { ...comment, id: 'c3', parentCommentId: 'c2' },
+      { ...humanComment, id: 'c4', parentCommentId: 'c1' },
+    ] }, true);
+    const ids = Array.from(container.querySelectorAll('.moment-comment'), row => row.id);
+    expect(ids.slice(0, 2)).toEqual(['comment-c1', 'comment-c4']);
+    expect(ids.sort()).toEqual(['comment-c1', 'comment-c2', 'comment-c3', 'comment-c4']);
+    expect(container.querySelector('#comment-c1 .moment-reply-to')).toBeNull();
+    expect(container.querySelector('#comment-c4 .moment-thread-line')).toBeNull();
+  });
+
   it('expands the detail thread before scrolling to a linked comment on initial load', () => {
     history.replaceState(null, '', '/posts/p1#comment-c1');
     const scroll = vi.fn();
@@ -425,6 +504,24 @@ describe('动态卡片', () => {
       body: '继续整理', parentCommentId: 'c1',
     });
     expect(screen.queryByLabelText('写评论')).toBeNull();
+  });
+
+  it.each([
+    ['an agent comment on a human post',
+      { source: 'human', authorType: 'human', authorAgent: null, authorAgentId: null },
+      { ...comment, body: '确认完成' }, '将通知 @ivy'],
+    ['a comment by agent B on a post by agent A', {},
+      { ...comment, body: '确认完成', authorAgentId: 'a2',
+        authorAgent: agent({ id: 'a2', handle: '苔藓', displayName: '苔藓' }) }, '将通知 @苔藓'],
+    ['a human comment on an agent post', {}, humanComment, '将通知 @ivy'],
+  ] as const)('shows the implicit recipient when replying to %s', async (_, post, parent, expected) => {
+    const { user } = show({ ...post, comments: [parent] }, true);
+    const thread = within(screen.getByRole('region', { name: '评论区' }));
+    await user.click(thread.getByRole('button', { name: '回复' }));
+    const composer = within(thread.getByLabelText('写评论').closest('form')!);
+    const recipient = composer.getByText(/^(仅评论|将通知 @)/);
+    expect(recipient).toBeVisible();
+    expect(recipient.textContent).toBe(expected);
   });
 
   it('opens an ordinary comment composer without a parent', async () => {

@@ -200,23 +200,34 @@ export async function ensureWorktree(input: Workspace & ManagedPath, signal?: Ab
   return cwd;
 }
 
-export async function inspectWorktree(input: Workspace & { baseRef: string } & (ManagedPath | {
+type ExistingWorktree = Workspace & (ManagedPath | {
   dataDir?: never; agentId?: never;
-})): Promise<WorktreeStatus> {
-  const { workspacePath, branch, baseRef } = input;
+});
+
+export async function locateWorktree(input: ExistingWorktree) {
+  const { workspacePath, branch } = input;
   const { path, exists } = input.dataDir === undefined
     ? { path: resolve(input.worktreePath), exists: directory(input.worktreePath) }
     : managedPath(input, input.worktreePath);
   checkedBranch(branch);
-  const revision = baseRevision(baseRef);
   const repo = await repository(workspacePath);
-  const status: WorktreeStatus = {
-    enabled: true, repoPath: repo.root, worktreePath: path, branch, baseRef, exists,
-    executionPath: null, dirtyFilesCount: 0, aheadCount: 0, merged: false, diffStat: '', diff: '',
+  if (exists) await verifyCheckout(repo, path, branch);
+  return {
+    repoPath: repo.root, worktreePath: path, exists,
+    executionPath: exists ? mapCwd(workspacePath, repo.root, path) : null,
   };
-  if (!exists) return status;
-  await verifyCheckout(repo, path, branch);
-  status.executionPath = mapCwd(workspacePath, repo.root, path);
+}
+
+export async function inspectWorktree(input: ExistingWorktree & { baseRef: string }): Promise<WorktreeStatus> {
+  const { branch, baseRef } = input;
+  const revision = baseRevision(baseRef);
+  const location = await locateWorktree(input);
+  const status: WorktreeStatus = {
+    enabled: true, ...location, branch, baseRef,
+    dirtyFilesCount: 0, aheadCount: 0, merged: false, diffStat: '', diff: '',
+  };
+  if (!location.exists) return status;
+  const path = location.worktreePath;
   const records = (await runGit(path, ['status', '--porcelain', '-z', '-uall'])).split('\0');
   const untracked: string[] = [];
   for (let i = 0; i < records.length; i++) {

@@ -637,6 +637,22 @@ const migrations = [
   ` },
   { version: 13, sql: migrateAutonomousV13 },
   { version: 14, sql: rebuildAgents(14) },
+  { version: 15, sql: `
+    ALTER TABLE agents ADD COLUMN context_usage_json TEXT;
+    ALTER TABLE agents ADD COLUMN prompt_state_json TEXT;
+    ALTER TABLE agent_runs ADD COLUMN usage_json TEXT;
+    CREATE TABLE background_updates (
+      id TEXT PRIMARY KEY NOT NULL,
+      agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      source TEXT NOT NULL CHECK (source IN ('cron', 'autonomous')),
+      post_id TEXT REFERENCES posts(id) ON DELETE SET NULL,
+      run_id TEXT,
+      summary TEXT NOT NULL,
+      synced_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX background_updates_pending ON background_updates(agent_id, synced_at, created_at);
+  ` },
 ];
 
 function migrateAgentPermissions(db: DatabaseSync, sql: string): void {

@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChatSummarySchema, type ConversationTurn, type SendDirectMessageResult } from '@z/shared';
-import type { AdapterRunContext, AgentAdapter } from '../src/adapters/agentAdapter.js';
+import type { AdapterRunContext, AgentAdapter, IsolatedRunRequest } from '../src/adapters/agentAdapter.js';
 import { cliInput } from '../src/adapters/cliInput.js';
 import { createApp } from '../src/server.js';
 
@@ -11,8 +11,8 @@ const plan = { title: '更新配置', planSummary: '增加备份目录', propose
 
 afterEach(async () => { await server?.close(); });
 
-async function setup(run: AgentAdapter['run'], deferStart = false) {
-  server = await createApp({ dbPath: ':memory:', deferStart, adapters: { codex_cli: { run } } });
+async function setup(run: AgentAdapter['run'], deferStart = false, runIsolated?: AgentAdapter['runIsolated']) {
+  server = await createApp({ dbPath: ':memory:', deferStart, adapters: { codex_cli: { run, runIsolated } } });
   const { agent } = server.services.agents.create({
     displayName: 'Jun', adapterType: 'codex_cli', workspacePath: process.cwd(), permissionMode: 'safe_approval',
   });
@@ -159,7 +159,7 @@ it('does not flag failed or cancelled DMs as unread replies', async () => {
   expect(sse.broadcast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat.unread' }));
 });
 
-it('passes each queued DM once, resolves uploads, and keeps private context out of later feed runs', async () => {
+it('passes each queued DM once, resolves uploads, and shares completed history with later feed runs', async () => {
   const seen: AdapterRunContext[] = [];
   const { send, id, agents, orchestrator, feed, committed } = await setup(async ctx => {
     seen.push(ctx);
@@ -188,7 +188,7 @@ it('passes each queued DM once, resolves uploads, and keeps private context out 
   expect(feed.list().items).toEqual([]);
   feed.createHumanPost({ body: '@jun 公开问题' });
   await orchestrator.waitForIdle();
-  expect(seen[2]!.turns).toEqual([]);
+  expect(seen[2]!.turns.map(turn => turn.content)).toEqual(['一', '二', '收到 一', '收到 二']);
 });
 
 it('keeps post-turn plans and the approved, elevated follow-up inside the DM', async () => {
@@ -272,12 +272,95 @@ it('keeps a distinct final DM plan pending after an earlier live request was res
   expect(feed.list().items).toEqual([]);
 });
 
+it('isolates cron, retries unsynced output after failure and consumes it exactly once', async () => {
+  const inputs: string[] = [];
+  const { id, agents, orchestrator, send } = await setup(async ctx => {
+    if (ctx.ephemeralSession) {
+      expect(ctx.agent.sessionRef).toBeNull();
+      expect(ctx.turns).toEqual([]);
+      return { replyText: '定时成果', sessionRef: 'throwaway', evidence: { filesChanged: ['result.txt'] } };
+    }
+    inputs.push(cliInput(ctx).stdin);
+    expect(ctx.turns.map(turn => turn.content)).not.toContain('定时成果');
+    ctx.onStep('inspect');
+    if (ctx.prompt === 'fail') throw new Error('failure');
+    return { replyText: 'ok', sessionRef: 'main' };
+  });
+  agents.update(id, { sessionRef: 'main', systemPrompt: 'policy' });
+  orchestrator.enqueueRun({ agentId: id, triggerType: 'cron', promptText: 'clock' });
+  await orchestrator.waitForIdle();
+  expect(agents.get(id)).toMatchObject({ sessionRef: 'main', pendingBackgroundCount: 1 });
+  await send('fail');
+  await orchestrator.waitForIdle();
+  expect(agents.runs(id)[0]).toMatchObject({ status: 'failed', usage: { toolCalls: 1, durationMs: expect.any(Number) } });
+  expect(agents.get(id).pendingBackgroundCount).toBe(1);
+  for (const prompt of ['retry', 'next']) {
+    await send(prompt);
+    await orchestrator.waitForIdle();
+  }
+  for (const input of inputs.slice(0, 2)) expect(input).toMatch(/policy[\s\S]*<background_updates>[\s\S]*定时成果.*result.txt/);
+  expect(inputs[2]).toBe('next');
+  expect(agents.get(id).pendingBackgroundCount).toBe(0);
+});
+
+it('deduplicates replies on the original background post', async () => {
+  const inputs: string[] = [];
+  const { id, agents, orchestrator, feed } = await setup(async ctx => {
+    inputs.push(cliInput(ctx).stdin);
+    return { replyText: '任务结果' };
+  });
+  orchestrator.enqueueRun({ agentId: id, triggerType: 'cron_catch_up', promptText: 'catch up' });
+  await orchestrator.waitForIdle();
+  feed.createHumanComment(agents.runs(id)[0]!.postId!, { body: '@jun 继续' });
+  await orchestrator.waitForIdle();
+  expect(inputs[1]).toContain('原动态：\n任务结果');
+  expect(inputs[1]).not.toContain('<background_updates>');
+  expect(agents.get(id).pendingBackgroundCount).toBe(0);
+});
+
+it('previews full mixed history without writes, falls back safely and commits edited text without a model', async () => {
+  const handoff = { goal: '目标', decisions: ['决定'], inProgress: [], artifacts: [], recentContext: ['近期'] };
+  const isolated = vi.fn(async ({ prompt, permissionMode }: IsolatedRunRequest) => {
+    expect(prompt).toMatch(/私聊内容[\s\S]*动态内容[\s\S]*后台结果/);
+    expect(permissionMode).toBe('safe_approval');
+    return { replyText: JSON.stringify(handoff) };
+  });
+  const { id, agents, orchestrator, send, feed } = await setup(async ctx => {
+    ctx.onSessionRef?.('main');
+    ctx.onUsage?.({ context: { source: 'provider_reported', usedTokens: 12 }, usage: {} });
+    return { replyText: ctx.ephemeralSession ? '后台结果' : '答复' };
+  }, false, isolated);
+  const url = '/api/agents/' + id + '/rollover';
+  const preview = () => server.app.inject({ method: 'POST', url: url + '/preview' });
+  await send('私聊内容');
+  await orchestrator.waitForIdle();
+  feed.createHumanPost({ body: '@jun 动态内容' });
+  await orchestrator.waitForIdle();
+  orchestrator.enqueueRun({ agentId: id, triggerType: 'cron', promptText: 'check' });
+  await orchestrator.waitForIdle();
+  const before = agents.get(id);
+  expect(before).toMatchObject({ sessionRef: 'main', pendingBackgroundCount: 1, contextUsage: { usedTokens: 12 } });
+  expect(server.db.prepare('SELECT prompt_state_json FROM agents WHERE id=?').get(id)?.prompt_state_json).toEqual(expect.any(String));
+  expect((await preview()).json()).toMatchObject({ source: 'llm', handoff, summary: expect.stringContaining('## 当前目标') });
+  isolated.mockResolvedValueOnce({ replyText: 'invalid' });
+  expect((await preview()).json()).toMatchObject({ source: 'fallback', warning: expect.any(String),
+    summary: expect.stringMatching(/私聊内容[\s\S]*动态内容[\s\S]*后台结果/) });
+  expect(agents.get(id)).toEqual(before);
+  const committed = await server.app.inject({ method: 'POST', url, payload: { summary: ' 编辑交接 ' } });
+  expect(committed.json()).toMatchObject({ segmentIndex: 2, sessionRef: null, contextUsage: null,
+    rolloverSummary: '编辑交接', pendingBackgroundCount: 0, segmentTurnCount: 0 });
+  expect(server.db.prepare('SELECT prompt_state_json FROM agents WHERE id=?').get(id)?.prompt_state_json).toBeNull();
+  expect(agents.turns(id).at(-1)).toMatchObject({ role: 'system', content: '编辑交接', meta: { rollover: true } });
+  expect(isolated).toHaveBeenCalledTimes(2);
+});
+
 it('keeps both sides of each hosted DM in the same segment across asynchronous rollovers', async () => {
   const { send, id, orchestrator, chat } = await setup(async () => ({ replyText: '回答' }), true);
   const rolling = orchestrator.rollover(id);
   expect(() => chat.send(id, { body: '切段时' })).toThrow(/切段/);
   await rolling;
   await send('切段后');
+  await expect(orchestrator.previewRollover(id)).rejects.toThrow(/排队/);
   await expect(orchestrator.rollover(id)).rejects.toThrow(/排队/);
   server.startRuntime();
   await orchestrator.waitForIdle();

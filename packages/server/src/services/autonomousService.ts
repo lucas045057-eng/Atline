@@ -15,6 +15,7 @@ import { hostWorkspacePath } from '../utils/paths.js';
 import { isPublicSourceUrl } from '../utils/publicFetch.js';
 import { runInWsl } from '../utils/wsl.js';
 import type { AgentService } from './agentService.js';
+import { recordBackground } from './backgroundUpdates.js';
 import type { FeedService } from './feedService.js';
 import type { SettingsService } from './settingsService.js';
 import type { SseHub } from './sseHub.js';
@@ -410,6 +411,9 @@ export class AutonomousService {
     const turns = this.db.prepare(`SELECT t.role, substr(t.content, 1, 200) AS content FROM conversation_turns t
       LEFT JOIN agent_runs r ON r.id=t.run_id LEFT JOIN posts p ON p.id=r.post_id
       WHERE t.agent_id=? AND t.segment_index=? AND coalesce(p.is_archived, 0)=0
+        AND coalesce(r.trigger_type, '') <> 'direct_message'
+        AND NOT (coalesce(r.trigger_type, '') = 'approval_followup' AND r.post_id IS NULL)
+        AND coalesce(json_extract(t.meta_json, '$.directMessage'), 0) = 0
       ORDER BY t.created_at DESC, t.rowid DESC LIMIT 4`).all(agent.id, agent.segmentIndex);
     return JSON.stringify({
       systemPrompt: agent.systemPrompt.slice(0, 1500), rolloverSummary: agent.rolloverSummary.slice(0, 800),
@@ -508,6 +512,7 @@ export class AutonomousService {
     const post = this.feed.insertAutonomousPostInTx(agentId, {
       body, evidence: article ? { links: [{ title: article.title, url: article.url }] } : undefined,
     });
+    recordBackground(this.db, 'autonomous', agentId, run.id, post.id, body, post.evidence);
     this.db.prepare(`INSERT INTO autonomous_memory
       (id, agent_id, run_id, post_id, kind, topic, summary, canonical_url, content_hash, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), agentId, run.id, post.id, action, normalize(topic),
@@ -515,6 +520,6 @@ export class AutonomousService {
     this.db.prepare(`UPDATE autonomous_runs SET status='published', mode=?, post_id=?, source_url=?, source_title=?,
       topic_summary=?, model_calls=?, web_fetches=?, finished_at=? WHERE id=?`).run(action, post.id, article?.url ?? null,
         article?.title ?? null, topic, run.modelCalls, run.webFetches, now.toISOString(), run.id);
-    return post;
+    return this.feed.getPost(post.id);
   }
 }

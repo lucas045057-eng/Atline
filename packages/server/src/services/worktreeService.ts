@@ -7,7 +7,7 @@ import {
 } from '@z/shared';
 import { HttpError } from '../utils/errors.js';
 import { worktreeWorkspace } from '../utils/paths.js';
-import { ensureWorktree, inspectWorktree, provisionWorktree, removeWorktree } from '../utils/gitWorktree.js';
+import { ensureWorktree, inspectWorktree, locateWorktree, provisionWorktree, removeWorktree } from '../utils/gitWorktree.js';
 import { targetRuntime, type AgentService, type WorktreeBinding } from './agentService.js';
 import { assertWorkspaceAvailable, withWorkspaceChange } from './runQueue.js';
 
@@ -55,6 +55,13 @@ export class WorktreeService {
 
   ensureReady(agent: Agent, signal: AbortSignal) {
     return ensureWorktree(this.checkout(agent), signal);
+  }
+
+  async executionPath(agent: Agent) {
+    assertWorkspaceAvailable(this.db, agent.id);
+    if (!agent.worktreeEnabled) return agent.workspacePath;
+    const location = await locateWorktree(this.checkout(agent));
+    return location.executionPath ?? location.worktreePath;
   }
 
   async inspect(id: string): Promise<WorktreeStatus> {

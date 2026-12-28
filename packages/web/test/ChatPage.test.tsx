@@ -8,6 +8,10 @@ import { applyEvent, snapshot } from '../src/realtime';
 import { agent, settings, skill } from './fixtures';
 import { mockVisibility } from './visibility';
 
+vi.mock('../src/useNativeSkills', () => ({
+  useNativeSkills: () => ({ skills: [], loading: false, refresh: vi.fn() }),
+}));
+
 afterEach(() => localStorage.clear());
 
 it('expires week-old drafts on chat entry without deleting other storage or legacy drafts', () => {
@@ -34,7 +38,7 @@ const turn: ConversationTurn = {
 const run: AgentRun = {
   id: 'r1', agentId: ivy.id, triggerType: 'direct_message', postId: null, triggerCommentId: null,
   promptText: turn.content, status: 'running', currentStep: '校对中', logTail: '已读取 2 个文件',
-  errorMessage: null, permissionOverride: null, startedAt: now, finishedAt: null, createdAt: now,
+  errorMessage: null, permissionOverride: null, usage: null, startedAt: now, finishedAt: null, createdAt: now,
 };
 const approval: ApprovalRequest = {
   id: 'approval', agentId: ivy.id, postId: null, commentId: null, runId: run.id, status: 'pending',
@@ -58,6 +62,108 @@ function show(changes: Partial<ChatDetail> = {}) {
   const props = { agentId: ivy.id, agents, chats, detail, onEvent: vi.fn<(event: SseEvent) => void>() };
   return { ...render(<ChatPage {...props} />), props, user: userEvent.setup() };
 }
+
+const tab = (name: RegExp) => screen.getByRole('tab', { name });
+const handoff: ConversationTurn = { ...turn, role: 'system', content: '# 上次进展', meta: { rollover: true } };
+
+it('moves selection and focus together, wraps, and resets views per agent', async () => {
+  const { user, rerender, props } = show({ turns: [handoff, { ...turn, id: 'photo', attachments: [photo] }] });
+  expect(screen.getByRole('tablist', { name: '私聊视图' })).toBeVisible();
+  expect(tab(/^对话$/)).toHaveAttribute('aria-selected', 'true');
+  await user.click(tab(/文件 1/));
+  expect(screen.queryByRole('log')).toBeNull();
+  for (const [key, name] of [['ArrowRight', /交接 1/], ['ArrowRight', /对话/], ['ArrowLeft', /交接/],
+    ['Home', /对话/], ['End', /交接/]] as const) {
+    await user.keyboard('{' + key + '}');
+    expect(tab(name)).toHaveFocus();
+    expect(tab(name)).toHaveAttribute('aria-selected', 'true');
+    expect(tab(name)).toHaveAttribute('tabindex', '0');
+  }
+  rerender(<ChatPage {...props} {...fernChat} />);
+  expect(screen.getByRole('log')).toBeVisible();
+  expect(tab(/^对话$/)).toHaveAttribute('aria-selected', 'true');
+});
+
+it('collects attachments and evidence newest first without activating unsafe URLs', async () => {
+  const file = { ...photo, id: 'doc', originalName: 'notes.pdf', isImage: false, mimeType: 'application/pdf', url: '/api/uploads/doc' };
+  const later = new Date(Date.parse(now) + 1000).toISOString();
+  const { user } = show({ turns: [{ ...turn, attachments: [photo, file] },
+    { ...turn, id: 'reply', role: 'assistant', createdAt: later, meta: { evidence: {
+      filesChanged: ['src/main.ts'], artifacts: [{ title: '报告', url: 'https://example.org/report' }, 'javascript:alert(1)'],
+    } } }] });
+  await user.click(tab(/文件 5/));
+  const panel = screen.getByRole('tabpanel');
+  expect(panel.querySelector('time')).toHaveAttribute('datetime', later);
+  expect(within(panel).getAllByText(ivy.displayName)[0]).toBeVisible();
+  expect(within(panel).getAllByText('我')[0]).toBeVisible();
+  expect(screen.getByText('src/main.ts')).toBeVisible();
+  expect(screen.getByRole('link', { name: '报告' })).toHaveAttribute('href', 'https://example.org/report');
+  expect(screen.getByText('javascript:alert(1)').closest('a')).toBeNull();
+  const download = screen.getByRole('link', { name: '下载 notes.pdf' });
+  expect(download).toHaveAttribute('href', file.url);
+  expect(download).toHaveAttribute('download', file.originalName);
+  await user.click(screen.getByRole('button', { name: '预览 截图.png' }));
+  expect(screen.getByRole('dialog', { name: '图片预览' })).toBeVisible();
+});
+
+it('orders Markdown handoffs by segment and only adds unmatched agent summaries', async () => {
+  const detail = { agent: { ...ivy, segmentIndex: 3, rolloverSummary: '# 最新进展' },
+    turns: [handoff, { ...handoff, id: 'next', segmentIndex: 2, content: '# 第二段\n正文', meta: {} }] };
+  const { user, rerender, props } = show(detail);
+  await user.click(tab(/交接 3/));
+  const panel = within(screen.getByRole('tabpanel'));
+  expect(panel.getAllByRole('heading').map(node => node.textContent)).toEqual(['最新进展', '第二段', '上次进展']);
+  expect(panel.getByText('第 3 段交接单')).toBeVisible();
+  expect(panel.getAllByRole('button', { name: '复制摘要' })).toHaveLength(3);
+  rerender(<ChatPage {...props} detail={{ ...props.detail, agent: { ...ivy, rolloverSummary: '  # 上次进展 ' } }} />);
+  expect(tab(/交接 2/)).toBeVisible();
+});
+
+it.each([['文件', '本次私聊还没有交换文件或图片'], ['交接', '当前第 ' + ivy.segmentIndex + ' 段，还没有切段交接记录']])(
+  'keeps the composer in the empty %s view and returns to chat on send', async (name, empty) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ turn })));
+    const { user, props } = show({ turns: [] });
+    await user.click(screen.getByRole('tab', { name }));
+    expect(screen.getByText(empty)).toBeVisible();
+    await user.type(draft(), '校对{Enter}');
+    expect(await screen.findByRole('log')).toBeVisible();
+    expect(props.onEvent).toHaveBeenCalledWith({ type: 'turn.created', data: turn });
+  });
+
+it('leaves short notices visible and expands only handoff summaries', async () => {
+  const { user } = show({ turns: [handoff, { ...handoff, id: 'notice', content: '换段', meta: {} },
+    { ...handoff, id: 'long', content: '文'.repeat(141), meta: {} }] });
+  expect(screen.getByText('换段')).toBeVisible();
+  expect(screen.queryByRole('heading', { name: '上次进展' })).toBeNull();
+  const toggles = screen.getAllByRole('button', { name: '展开', expanded: false });
+  expect(toggles).toHaveLength(2);
+  await user.click(toggles[0]!);
+  expect(screen.getByRole('heading', { name: '上次进展' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '复制摘要' })).toBeVisible();
+  await user.click(screen.getByRole('button', { name: '收起', expanded: true }));
+  expect(screen.queryByRole('heading', { name: '上次进展' })).toBeNull();
+});
+
+it('starts with the live log open and lets the reader toggle it', async () => {
+  const { user } = show({ activeRuns: [run] });
+  expect(screen.getByText(/已读取 2 个文件/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: '收起日志', expanded: true }));
+  expect(screen.queryByText(/已读取 2 个文件/)).toBeNull();
+  await user.click(screen.getByRole('button', { name: '展开日志', expanded: false }));
+  expect(screen.getByText(/已读取 2 个文件/)).toBeVisible();
+});
+
+it('offers a jump past 180px and resumes following at the bottom', async () => {
+  const { user } = show();
+  const log = screen.getByRole('log');
+  Object.defineProperties(log, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } });
+  fireEvent.scroll(log, { target: { scrollTop: 420 } });
+  expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull();
+  fireEvent.scroll(log, { target: { scrollTop: 419 } });
+  await user.click(screen.getByRole('button', { name: '回到底部' }));
+  expect(log.scrollTop).toBe(900);
+  expect(screen.queryByRole('button', { name: '回到底部' })).toBeNull();
+});
 
 it('starts a conversation from either entry and opens the agent setup for a new workspace', async () => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
@@ -116,6 +222,141 @@ it('filters the conversation list and links to the selected chat, profile and mo
   expect(screen.getByRole('link', { name: '主页' })).toHaveAttribute('href', '/agents/a1');
   expect(screen.queryByRole('button', { name: '打开终端' })).toBeNull();
   expect(screen.getByRole('link', { name: '返回列表' })).toHaveAttribute('href', '/chat');
+});
+
+it('shows measured context in the chat header and drops the meter for turn totals or missing usage', () => {
+  const current = agent({ segmentIndex: 3, segmentTurnCount: 16, pendingBackgroundCount: 2,
+    contextUsage: { segmentIndex: 3, source: 'provider_reported', measuredAt: now, usedTokens: 86_400, windowTokens: 200_000 } });
+  const { props, rerender } = show({ agent: current });
+  expect(screen.getByText('第 3 段')).toBeVisible();
+  expect(screen.getByText('86.4k / 200k (43%)')).toBeVisible();
+  const meter = screen.getByRole('progressbar', { name: '上下文使用率' });
+  expect(meter).toHaveAttribute('aria-valuenow', '43.2');
+  expect(meter).toHaveAttribute('aria-valuemin', '0');
+  expect(meter).toHaveAttribute('aria-valuemax', '100');
+  expect(screen.getByText('待同步 2 条后台成果')).toBeVisible();
+  expect(screen.getByText('上下文渐满，可适时整理')).toBeVisible();
+
+  for (const contextUsage of [{ segmentIndex: 3, source: 'turn_total' as const, measuredAt: now }, null]) {
+    rerender(<ChatPage {...props} detail={{ ...props.detail, agent: { ...current, contextUsage } }} />);
+    expect(screen.getByText('本段 16 条对话')).toBeVisible();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  }
+});
+
+it('blocks context rollover while a run is live or the agent is archived', () => {
+  const { props, rerender } = show({ activeRuns: [run] });
+  const action = screen.getByRole('button', { name: '整理上下文' });
+  expect(action).toBeDisabled();
+  expect(action.title).toMatch(/任务/);
+  rerender(<ChatPage {...props} detail={{ ...props.detail, activeRuns: [], agent: agent({ lifecycleStatus: 'archived' }) }} />);
+  expect(action).toBeDisabled();
+  expect(action.title).toMatch(/归档/);
+});
+
+const preview = { source: 'fallback', summary: '校对初稿', handoff: null, turnCount: 16, pendingBackgroundCount: 2,
+  warning: '已根据本地记录生成交接。' };
+
+it('previews a local handoff and dispatches the new segment with only the edited, trimmed summary', async () => {
+  const updated = agent({ segmentIndex: 2, rolloverSummary: '校对定稿' });
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(preview)).mockResolvedValueOnce(Response.json(updated));
+  vi.stubGlobal('fetch', request);
+  const { user, props, rerender } = show();
+  await user.click(screen.getByRole('button', { name: '整理上下文' }));
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/agents/a1/rollover/preview', { method: 'POST' });
+  const dialog = within(screen.getByRole('dialog', { name: '整理上下文 · 常春藤' }));
+  const summary = await dialog.findByRole('textbox', { name: '工作交接单' });
+  expect(summary).toHaveValue('校对初稿');
+  expect(dialog.getByText('基于第 1 段共 16 条对话 · 含 2 条待同步后台成果')).toBeVisible();
+  expect(dialog.getByText('本地整理')).toBeVisible();
+  expect(dialog.getByRole('status')).toHaveTextContent(preview.warning);
+  const confirm = dialog.getByRole('button', { name: '确认开启新段' });
+  await user.clear(summary);
+  expect(confirm).toBeDisabled();
+  await user.type(summary, ' 校对定稿 ');
+  await user.click(dialog.getByRole('button', { name: '取消' }));
+  await user.click(screen.getByRole('button', { name: '继续编辑' }));
+  rerender(<ChatPage {...props} detail={{ ...props.detail, activeRuns: [run] }} />);
+  expect(confirm).toBeDisabled();
+  rerender(<ChatPage {...props} />);
+  await user.click(confirm);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith('/api/agents/a1/rollover', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ summary: '校对定稿' }),
+  }));
+  expect(props.onEvent).toHaveBeenCalledExactlyOnceWith({ type: 'agent.updated', data: updated });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('retries a failed preview and preserves the handoff if committing fails', async () => {
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ error: '预览失败' }, { status: 500 }))
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockResolvedValueOnce(Response.json({ error: '运行中无法切段' }, { status: 409 }));
+  vi.stubGlobal('fetch', request);
+  const { user, props } = show();
+  await user.click(screen.getByRole('button', { name: '整理上下文' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('预览失败');
+  const confirm = screen.getByRole('button', { name: '确认开启新段' });
+  expect(confirm).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: '重新生成' }));
+  const summary = await screen.findByRole('textbox', { name: '工作交接单' });
+  await user.type(summary, '，待复核');
+  await user.click(confirm);
+  expect(await screen.findByRole('alert')).toHaveTextContent('运行中无法切段');
+  expect(summary).toHaveValue('校对初稿，待复核');
+  expect(confirm).toBeEnabled();
+  expect(props.onEvent).not.toHaveBeenCalled();
+});
+
+it('protects manual edits on regeneration and explains the handoff length limit', async () => {
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(preview));
+  vi.stubGlobal('fetch', request);
+  const { user } = show();
+  await user.click(screen.getByRole('button', { name: '整理上下文' }));
+  const summary = await screen.findByRole('textbox', { name: '工作交接单' });
+  fireEvent.change(summary, { target: { value: '文'.repeat(20_001) } });
+  expect(screen.getByRole('button', { name: '确认开启新段' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('20,000');
+  fireEvent.change(summary, { target: { value: '手动编辑' } });
+  await user.click(screen.getByRole('button', { name: '重新生成' }));
+  await user.click(screen.getByRole('button', { name: '继续编辑' }));
+  expect(summary).toHaveValue('手动编辑');
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it('requires a fresh handoff when background work arrives during review', async () => {
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockResolvedValueOnce(Response.json({ ...preview, summary: '包含后台成果', pendingBackgroundCount: 3 }));
+  vi.stubGlobal('fetch', request);
+  const { user, props, rerender } = show({ agent: agent({ pendingBackgroundCount: 2 }) });
+  await user.click(screen.getByRole('button', { name: '整理上下文' }));
+  const confirm = screen.getByRole('button', { name: '确认开启新段' });
+  expect(confirm).toBeEnabled();
+  rerender(<ChatPage {...props} detail={{ ...props.detail, agent: agent({ pendingBackgroundCount: 3 }) }} />);
+  expect(confirm).toBeDisabled();
+  expect(screen.getByText(/内容已更新，请重新生成/)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: '重新生成' }));
+  expect(await screen.findByDisplayValue('包含后台成果')).toBeVisible();
+  expect(confirm).toBeEnabled();
+});
+
+it('ignores a late context preview after closing and reopening the dialog', async () => {
+  let resolve!: (value: Response) => void;
+  const request = vi.fn<typeof fetch>().mockReturnValueOnce(new Promise(done => { resolve = done; }))
+    .mockResolvedValueOnce(Response.json(preview));
+  vi.stubGlobal('fetch', request);
+  const { user } = show();
+  const open = screen.getByRole('button', { name: '整理上下文' });
+  await user.click(open);
+  expect(screen.getByRole('status')).toHaveTextContent('正在通读第 1 段对话并生成工作交接单…');
+  expect(screen.getByRole('button', { name: '重新生成' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '确认开启新段' })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: '取消' }));
+  await user.click(open);
+  await act(async () => resolve(Response.json({ ...preview, summary: '过期的交接单' })));
+  expect(screen.getByRole('textbox', { name: '工作交接单' })).toHaveValue('校对初稿');
 });
 
 const codexModels: ModelCatalog = {

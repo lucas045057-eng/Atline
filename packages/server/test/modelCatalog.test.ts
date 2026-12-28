@@ -24,13 +24,63 @@ it('uses file-based catalogs without resolving native executables and falls back
   const lookup = vi.fn(() => { throw new Error('missing'); });
   const providers = new ProviderRegistry({
     home, resolveCommand: lookup,
-    readText: async path => path.includes('.kimi-code') ? '[providers]\n' :
+    readText: async path => path.includes('.kimi-code') ? '[providers."moonshot"]\ndefault_model = "private"' :
       path.includes('.kimi') ? '[models."local/kimi"]\nmodel = "kimi-alias"' : '',
   });
-  expect((await providers.catalog('kimi_code')).models.map(m => m.id)).toContain('local/kimi');
+  expect(await providers.catalog('kimi_code')).toMatchObject({
+    source: 'local_cache', models: [{ id: 'local/kimi', name: 'local/kimi' }],
+  });
   expect((await providers.catalog('codex')).source).toBe('builtin');
   expect((await providers.catalog('claude_code')).models).toHaveLength(4);
   expect(lookup).not.toHaveBeenCalled();
+});
+
+it('lists Kimi aliases with display names and omits wire names and provider fields', async () => {
+  const dir = join(home, '.kimi-code');
+  await mkdir(dir);
+  await writeFile(join(dir, 'config.toml'), [
+    'default_model = "custom-default"',
+    '[models."gateway/provider/demo-flash"]',
+    'model = "provider/demo-flash"',
+    'display_name = "Demo Flash" # label',
+    "[models.'local/kimi']",
+    "display_name = 'Kimi Code'",
+    '[models.fast]',
+    'display_name = "   "',
+    '[providers."gateway"]',
+    'api_key = "private-key"',
+    'default_model = "private-default"',
+    'model = "private-model"',
+    'display_name = "private-label"',
+    'extra = """',
+    '[models."private-multiline"]',
+    '"""',
+    'notes = ["""',
+    '[models.fake]',
+    'display_name = "private-array"',
+    '"""]',
+  ].join('\r\n'));
+  const response = await catalog('kimi_code');
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toMatchObject({
+    source: 'local_cache', defaultModel: 'custom-default',
+    models: [
+      { id: 'custom-default', name: 'custom-default' },
+      { id: 'gateway/provider/demo-flash', name: 'Demo Flash' },
+      { id: 'local/kimi', name: 'Kimi Code' },
+      { id: 'fast', name: 'fast' },
+    ],
+  });
+  expect(response.body).not.toContain('private');
+});
+
+it('uses Kimi builtins when neither config declares a valid model', async () => {
+  await mkdir(join(home, '.kimi-code'));
+  await writeFile(join(home, '.kimi-code', 'config.toml'), '[models."-invalid"]\nmodel = "wire-name"');
+  expect((await catalog('kimi_code')).json()).toMatchObject({
+    source: 'builtin',
+    models: [{ id: 'kimi-for-coding', name: 'kimi-for-coding' }, { id: 'kimi-k2.5', name: 'kimi-k2.5' }],
+  });
 });
 
 it.each(['Currently supported', 'Currently\r\n                    supported'])('reads only CodeBuddy --model IDs after %s', label => {
@@ -115,7 +165,7 @@ it('reads each provider in its own home, parses CLI output and shares live probe
       { id: 'openai/' + model, efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'other/plain' },
     ]);
     expect(pi.models[1]?.efforts?.length ?? 0).toBe(0);
-    expect((await get('kimi_code')).models.map(m => m.id)).toEqual(expect.arrayContaining([model, 'moonshot/test']));
+    expect(await get('kimi_code')).toMatchObject({ defaultModel: model, models: [{ id: model, name: model }] });
     expect((await get('codebuddy')).models.map(m => m.id)).toEqual(['first', 'second', model]);
     await get('antigravity');
   }

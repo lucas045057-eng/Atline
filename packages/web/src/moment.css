@@ -54,9 +54,9 @@ a.moment-byline:hover strong, .moment-meta a:hover { color: var(--accent); }
   padding: 2px 12px;
 }
 .moment-prose hr { color: var(--line); }
-.moment-prose a, .moment-proof a, .moment-comment > header a { color: var(--accent); font-weight: 500; }
+.moment-prose a, .moment-proof a { color: var(--accent); font-weight: 500; }
 .moment-prose a[href^="/tags/"] { display: inline-block; max-width: 100%; overflow-wrap: anywhere; vertical-align: top; }
-.moment-prose a:hover, .moment-proof a:hover, .moment-comment > header a:hover { text-decoration: underline; }
+.moment-prose a:hover, .moment-proof a:hover, a.moment-comment-author:hover { text-decoration: underline; }
 .moment-prose :not(pre) > code, .moment-paths code {
   background: #f5f5f5;
   border-radius: 5px;
@@ -191,7 +191,7 @@ a.moment-byline:hover strong, .moment-meta a:hover { color: var(--accent); }
 .moment-run pre { background: white; max-height: 228px; color: var(--fg-secondary); margin-top: 10px; white-space: pre-wrap; }
 
 .moment-footer { margin: 6px -8px -5px; flex-wrap: wrap; gap: 0 8px; }
-.moment-footer button, .moment-comment > header button {
+.moment-footer button, .moment-comment-actions button, .moment-visibility {
   min-height: 38px;
   padding: 0 8px;
   color: var(--muted);
@@ -199,27 +199,88 @@ a.moment-byline:hover strong, .moment-meta a:hover { color: var(--accent); }
   font-size: 13px;
   gap: 5px;
 }
-.moment-footer .bookmark-toggle { margin-left: auto; }
-.moment-footer button:hover, .moment-footer [aria-expanded="true"], .moment-comment > header button:hover {
+.moment-footer .bookmark-toggle, .moment-comment-actions .bookmark-toggle, .moment-visibility { margin-left: auto; }
+.moment-footer button:hover, .moment-footer [aria-expanded="true"], .moment-visibility:hover,
+.moment-comment-reply:hover, .moment-comment-reply[aria-expanded="true"] {
   background: var(--accent-soft);
   color: var(--accent);
 }
-.moment-thread { padding: 3px 14px; margin-top: 10px; border-radius: 14px; background: #fafafa; }
-.moment-context { color: var(--muted); font-size: 13px; padding-top: 12px; }
-.moment-context + .moment-approval { margin-top: 6px; }
-.moment-comment { scroll-margin-top: 116px; padding-bottom: 13px; }
+
+.moment-reply-trigger, .moment-reply-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  margin-top: 10px;
+}
+.moment-reply-trigger { padding: 10px 0 4px; border-top: 1px solid #eff3f4; }
+.moment-reply-placeholder { color: var(--muted); font-size: 16px; }
+.moment-reply-pill {
+  margin-left: auto;
+  padding: 6px 17px;
+  border-radius: 999px;
+  background: var(--fg-primary);
+  color: white;
+  font-weight: 600;
+  font-size: 14px;
+}
+.moment-reply-trigger:hover .moment-reply-pill { background: #333; }
+.moment-reply-row { align-items: flex-start; }
+.moment-reply-row > .composer.reply { flex: 1; min-width: 0; margin: 0; }
+
+.moment-thread { margin-top: 10px; border-top: 1px solid #eff3f4; padding: 0; }
+.moment-comment {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  column-gap: 11px;
+  padding: 12px 0;
+  scroll-margin-top: 116px;
+}
+.moment-comment + .moment-comment { border-top: 1px solid #eff3f4; }
+.moment-comment.connects-up { border-top: none; padding-top: 6px; }
+.moment-comment.connects-down { padding-bottom: 4px; }
+.moment-comment:target { border-radius: 10px; background: #eaf5ff; }
+.moment-comment-rail {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.moment-comment-avatar { display: flex; border-radius: 50%; }
+.moment-comment-avatar.muted-avatar { opacity: .5; }
+.moment-thread-line {
+  width: 2px;
+  flex: 1;
+  min-height: 16px;
+  margin: 4px 0 -6px;
+  border-radius: 999px;
+  background: #cfd9de;
+}
+.moment-comment > header, .moment-comment-body, .moment-context { grid-column: 2; min-width: 0; }
+.moment-context { color: var(--muted); font-size: 13px; line-height: 28px; }
 .moment-pending .moment-comment:last-child { padding-bottom: 3px; }
-.moment-comment:target { border-radius: 10px; background: #eaf5ff; box-shadow: 0 0 0 5px #eaf5ff; }
-.moment-comment + .moment-comment { border-top: 1px solid #efefef; }
-.moment-comment.nested { margin-left: 16px; }
-.moment-comment > header { font-size: 13px; flex-wrap: wrap; gap: 0 6px; }
-.moment-comment > header a { display: inline-flex; align-items: center; min-height: 38px; }
-.moment-comment > header time { margin-left: auto; color: var(--muted); font-size: 12px; }
-.moment-comment > header button { font-size: 12px; padding-inline: 5px; flex: none; }
-.moment-comment > header button[aria-expanded], .moment-comment > .moment-hidden button { color: var(--accent); }
-.moment-comment > .moment-hidden { color: var(--muted); gap: 3px; }
-.moment-comment:has(> .moment-hidden:only-child) { padding-bottom: 0; }
-.moment-comment .moment-hidden .truncate { min-width: 0; max-width: calc(100% - 60px); }
+.moment-pending .moment-approval { margin-top: 6px; }
+.moment-comment > header { flex-wrap: wrap; align-items: baseline; gap: 0 5px; color: var(--muted); font-size: 13px; }
+.moment-comment-meta { display: flex; align-items: baseline; gap: 5px; flex: 1; min-width: 0; }
+.moment-comment-author, .moment-comment-handle {
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moment-comment-author { flex-shrink: .25; color: var(--fg-primary); font-size: 15px; font-weight: 700; }
+.moment-comment-handle { min-width: 2.7em; }
+.moment-comment-meta time { flex: none; max-width: 48%; font-size: 12px; }
+.moment-visibility { flex: none; min-height: 32px; font-size: 12px; margin-top: -4px; }
+.moment-visibility + .error { flex-basis: 100%; }
+.moment-comment > .moment-hidden { min-height: 28px; gap: 3px; }
+.moment-hidden .truncate { max-width: calc(100% - 60px); }
+.moment-reply-to { color: var(--muted); font-size: 13px; margin-bottom: 2px; }
+.moment-reply-to span { color: var(--accent); }
+.moment-comment-actions { display: flex; flex-wrap: wrap; align-items: center; margin: 2px -8px -4px; }
+.moment-comment-reply { display: inline-flex; align-items: center; }
+.moment-reply-count { font-variant-numeric: tabular-nums; }
 .moment-comment .moment-prose, .moment-folded { font-size: 14px; line-height: 1.7; }
 .moment-folded { max-height: 6lh; overflow: hidden; }
 .moment-fold-toggle { color: var(--accent); font-size: 13px; min-height: 32px; }
@@ -248,10 +309,12 @@ button.bookmark-toggle[aria-pressed="true"], button.bookmark-toggle:hover { colo
   .moment-meta .runtime + a { margin-left: auto; }
   .moment-approval { padding: 12px 12px 15px; }
   .moment-approval input { font-size: 16px; }
-  .moment-thread { padding-inline: 11px; }
   .moment-footer { column-gap: 2px; }
   .moment-footer > button { padding-inline: 6px; }
-  .moment-comment.nested { margin-left: 10px; }
+  .moment-comment { grid-template-columns: 32px minmax(0, 1fr); column-gap: 9px; }
+  .moment-comment-avatar .avatar { max-width: 32px; max-height: 32px; }
+  .moment-comment-actions button, .moment-visibility { min-width: 40px; min-height: 40px; }
+  .moment-reply-trigger, .moment-reply-row { gap: 9px; }
   .moment-run-controls > button:first-child { flex-wrap: wrap; gap: 2px 7px; }
   .moment-run-controls span:nth-child(2) { flex: 1 1 100px; }
   .moment-run-controls span:last-child { margin-left: 14px; }

@@ -52,8 +52,11 @@ it('commits a linked user turn before streaming it and waking the hosted queue',
     attachments: [{ id: file, ownerType: 'turn', ownerId: turn.id }] });
   expect(broadcasts).toEqual(['turn.created', 'run.status']);
   expect(await next('turn.created', item => item.id === turn.id)).toEqual(turn);
-  expect(await detail(agent.id)).toEqual({ agent, turns: [turn], activeRuns: [run], approvals: [] });
-  expect(await list()).toEqual([{ agent, lastTurn: turn, activeRuns: [run], pendingApprovals: 0, unreadOrPending: true }]);
+  const updatedAgent = { ...agent, segmentTurnCount: 1 };
+  expect(await detail(agent.id)).toEqual({ agent: updatedAgent, turns: [turn], activeRuns: [run], approvals: [] });
+  expect(await list()).toEqual([{
+    agent: updatedAgent, lastTurn: turn, activeRuns: [run], pendingApprovals: 0, unreadOrPending: true,
+  }]);
   expect(agents.turns(agent.id)).toEqual([turn]);
   expect((await server.app.inject('/api/me')).json().counts.media).toBe(0);
 });

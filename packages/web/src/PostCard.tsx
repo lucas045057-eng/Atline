@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { Agent, AgentRun, Comment, HumanProfile, Post, Skill, SseEvent } from '@z/shared';
+import type { Agent, AgentList, AgentRun, Comment, HumanProfile, Post, Skill, SseEvent } from '@z/shared';
 import { ChevronDown, MessageCircle, Square } from 'lucide-react';
 import { post as send } from './api';
 import { ApprovalCard } from './ApprovalCard';
@@ -18,6 +18,7 @@ import './moment.css';
 type PostCardProps = {
   post: Post;
   agents: Agent[];
+  lists?: AgentList[];
   skills?: Skill[];
   human: HumanProfile;
   runLogs: Record<string, string>;
@@ -105,6 +106,54 @@ function VisibilityButton({ comment, onEvent }: { comment: Comment; onEvent: Pos
   </>;
 }
 
+function orderCommentThreads(comments: ReadonlyMap<string, Comment>, expanded: boolean) {
+  const rows = [...comments.values()];
+  if (expanded) rows.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  const children = new Map<string, Comment[]>();
+  for (const comment of rows) {
+    const parent = comment.parentCommentId;
+    if (!parent) continue;
+    const replies = children.get(parent);
+    if (replies) replies.push(comment);
+    else children.set(parent, [comment]);
+  }
+
+  const ordered: { comment: Comment; threadRootId: string }[] = [];
+  const visited = new Set<string>();
+  function appendThread(root: Comment) {
+    const stack = [root];
+    while (stack.length) {
+      const comment = stack.pop()!;
+      if (visited.has(comment.id)) continue;
+      visited.add(comment.id);
+      ordered.push({ comment, threadRootId: root.id });
+      const replies = children.get(comment.id) ?? [];
+      for (let i = replies.length - 1; i >= 0; i--) stack.push(replies[i]!);
+    }
+  }
+
+  if (expanded) {
+    for (const row of rows) {
+      if (!row.parentCommentId || !comments.has(row.parentCommentId)) appendThread(row);
+    }
+    for (const row of rows) if (!visited.has(row.id)) appendThread(row);
+  } else {
+    for (const comment of rows) {
+      if (comment.approvalRequests.some(approval => approval.status === 'pending')) {
+        ordered.push({ comment, threadRootId: comment.id });
+      }
+    }
+  }
+
+  return ordered.map(({ comment, threadRootId }, i) => ({
+    comment, threadRootId,
+    connectsUp: ordered[i - 1]?.threadRootId === threadRootId,
+    connectsDown: ordered[i + 1]?.threadRootId === threadRootId,
+    replyCount: children.get(comment.id)?.length ?? 0,
+  }));
+}
+
 function CommentHeader({ comment, children, onEvent }: {
   comment: Comment; children: ReactNode; onEvent: PostCardProps['onEvent'];
 }) {
@@ -130,7 +179,7 @@ function Content({ message, agents, onEvent, visible = true }: Pick<PostCardProp
   </>;
 }
 
-export function PostCard({ post, agents, skills, human, runLogs, onEvent, expandComments = false }: PostCardProps) {
+export function PostCard({ post, agents, lists, skills, human, runLogs, onEvent, expandComments = false }: PostCardProps) {
   const seen = useSeenNotification(post.unreadKey, onEvent);
   const [expanded, setExpanded] = useState(expandComments);
   const [target, setTarget] = useState('');
@@ -161,13 +210,14 @@ export function PostCard({ post, agents, skills, human, runLogs, onEvent, expand
   const parentCommentId = reply?.kind === 'comment' ? reply.id : undefined;
   const byId = new Map(agents.map(agent => [agent.id, agent]));
   const comments = new Map(post.comments.map(comment => [comment.id, comment]));
-  const rows = expanded ? post.comments : post.comments.filter(comment =>
-    comment.approvalRequests.some(approval => approval.status === 'pending'));
+  const rows = orderCommentThreads(comments, expanded);
 
   function author(message: Post | Comment) {
     return message.authorAgentId ? byId.get(message.authorAgentId) ?? message.authorAgent : null;
   }
   const agent = author(post);
+  const parentComment = parentCommentId ? comments.get(parentCommentId) : undefined;
+  const replyAgent = parentComment?.authorAgentId ? author(parentComment) : agent;
   const profile = agent ?? human;
   const byline = <>
     <span className="moment-portrait">
@@ -177,8 +227,8 @@ export function PostCard({ post, agents, skills, human, runLogs, onEvent, expand
     <strong className="truncate">{profile.displayName}</strong>
     {post.category === 'memo' && <span className="moment-memo">备忘</span>}
   </>;
-  const composer = <PostComposer agents={agents} skills={skills} postId={post.id} parentCommentId={parentCommentId}
-    replyTo={agent?.handle} onEvent={onEvent} onSent={() => setReply(undefined)} />;
+  const composer = <PostComposer agents={agents} lists={lists} skills={skills} postId={post.id}
+    parentCommentId={parentCommentId} replyTo={replyAgent?.handle} onEvent={onEvent} onSent={() => setReply(undefined)} />;
 
   return (
     <article className="moment" id={'post-' + post.id}>
@@ -207,40 +257,75 @@ export function PostCard({ post, agents, skills, human, runLogs, onEvent, expand
           {!expanded && post.comments.some(comment => comment.unreadKey) &&
             <span className="moment-unread" role="img" aria-label="有未读评论" />}
         </button>
-        {expanded && post.comments.length > 0 && <button type="button" aria-expanded={replyingToPost}
-          onClick={() => setReply(replyingToPost ? undefined : { kind: 'post' })}>{replyingToPost ? '取消回复' : '写回复'}</button>}
+        {replyingToPost && <button type="button" onClick={() => {
+          setReply(undefined);
+          if (!post.comments.length) setExpanded(false);
+        }}>取消回复</button>}
         <BookmarkButton targetType="post" targetId={post.id} isBookmarked={post.isBookmarked} onEvent={onEvent} />
       </footer>
-      {replyingToPost && composer}
+      {expanded && !replyingToPost && post.comments.length > 0 && (
+        <button type="button" className="moment-reply-trigger" aria-label="写回复" onClick={() => setReply({ kind: 'post' })}>
+          <Avatar avatar={human.avatar} size={36} />
+          <span className="moment-reply-placeholder">发布你的回复</span>
+          <span className="moment-reply-pill">回复</span>
+        </button>
+      )}
+      {replyingToPost && <div className="moment-reply-row"><Avatar avatar={human.avatar} size={36} />{composer}</div>}
       {rows.length > 0 && <section className={expanded ? 'moment-thread' : 'moment-pending'}
         aria-label={expanded ? '评论区' : '待审批请求'}>
-        {rows.map(comment => {
+        {rows.map(({ comment, connectsDown, connectsUp, replyCount }) => {
           const writer = author(comment);
           const parent = comment.parentCommentId && comments.get(comment.parentCommentId);
           const isAgent = comment.authorType === 'agent';
           const hidden = isAgent && comment.isHidden;
+          const visible = expanded && !hidden;
           const replying = parentCommentId === comment.id;
           const name = writer?.displayName ?? (isAgent ? 'Agent' : human.displayName);
-          return <div key={comment.id} className={'moment-comment' + (expanded && parent ? ' nested' : '')}
-            id={'comment-' + comment.id}>
+          const handle = isAgent ? writer?.handle : human.handle?.replace(/^@/, '');
+          const avatar = isAgent ? writer?.avatar ?? '🤖' : human.avatar;
+          return <div key={comment.id} id={'comment-' + comment.id}
+            className={'moment-comment' + (connectsUp ? ' connects-up' : '') + (connectsDown ? ' connects-down' : '')}>
+            <div className="moment-comment-rail">
+              {visible && writer ? (
+                <Link href={'/agents/' + encodeURIComponent(writer.id)} tabIndex={-1} aria-hidden="true" className="moment-comment-avatar">
+                  <LiveAvatar avatar={writer.avatar} status={writer.runtimeStatus} size={36} />
+                </Link>
+              ) : (
+                <span className={'moment-comment-avatar' + (expanded && hidden ? ' muted-avatar' : '')}>
+                  <Avatar avatar={avatar} size={visible ? 36 : 28} />
+                </span>
+              )}
+              {connectsDown && <span className="moment-thread-line" aria-hidden="true" />}
+            </div>
             {!expanded ? <p className="moment-context">来自 {name} 的待审批请求</p> : hidden ? (
               <header className="moment-hidden">
                 <span className="truncate">已隐藏 {name} 的一条回复</span> · <VisibilityButton comment={comment} onEvent={onEvent} />
               </header>
             ) : <CommentHeader comment={comment} onEvent={onEvent}>
-              {writer ? <Link href={'/agents/' + encodeURIComponent(writer.id)}>{writer.displayName}</Link>
-                : <strong>{name}</strong>}
-              {parent && <span className="muted">回复 {author(parent)?.displayName ?? human.displayName}</span>}
-              <Timestamp iso={comment.createdAt} />
+              <span className="moment-comment-meta">
+                {writer ? <Link href={'/agents/' + encodeURIComponent(writer.id)} className="moment-comment-author">{name}</Link>
+                  : <strong className="moment-comment-author">{name}</strong>}
+                {handle && <span className="moment-comment-handle" title={'@' + handle}>@{handle}</span>}
+                <span aria-hidden="true">·</span>
+                <Timestamp iso={comment.createdAt} />
+              </span>
               {isAgent && <VisibilityButton comment={comment} onEvent={onEvent} />}
-              <button type="button" aria-expanded={replying}
-                onClick={() => setReply(replying ? undefined : { kind: 'comment', id: comment.id })}>
-                {replying ? '取消回复' : '回复'}
-              </button>
-              <BookmarkButton targetType="comment" targetId={comment.id} isBookmarked={comment.isBookmarked} onEvent={onEvent} />
             </CommentHeader>}
-            <Content visible={expanded && !hidden} message={comment} agents={agents} onEvent={onEvent} />
-            {expanded && !hidden && replying && composer}
+            <div className="moment-comment-body">
+              {visible && parent && <p className="moment-reply-to">回复 <span>{author(parent)?.displayName ?? human.displayName}</span></p>}
+              <Content visible={visible} message={comment} agents={agents} onEvent={onEvent} />
+              {visible && <div className="moment-comment-actions">
+                <button type="button" className="moment-comment-reply" aria-expanded={replying}
+                  aria-label={replying ? '取消回复' : '回复'}
+                  onClick={() => setReply(replying ? undefined : { kind: 'comment', id: comment.id })}>
+                  <MessageCircle size={15} aria-hidden="true" />
+                  <span>{replying ? '取消回复' : '回复'}</span>
+                  {!replying && replyCount > 0 && <span className="moment-reply-count" aria-hidden="true">{replyCount}</span>}
+                </button>
+                <BookmarkButton targetType="comment" targetId={comment.id} isBookmarked={comment.isBookmarked} onEvent={onEvent} />
+              </div>}
+              {visible && replying && <div className="moment-reply-row"><Avatar avatar={human.avatar} size={32} />{composer}</div>}
+            </div>
           </div>;
         })}
       </section>}

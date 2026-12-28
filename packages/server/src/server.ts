@@ -8,7 +8,7 @@ import { z } from 'zod';
 import {
   type AdapterType, ApprovalDecisionInputSchema, CreateCommentInputSchema, CreateDirectMessageInputSchema,
   CreatePostInputSchema, FeedTabSchema, CreateAgentListInputSchema, UpdateAgentListInputSchema,
-  CreateSkillInputSchema, InspectSkillPathInputSchema, UpdateSkillInputSchema,
+  RolloverCommitInputSchema, CreateSkillInputSchema, InspectSkillPathInputSchema, UpdateSkillInputSchema,
   CreateTodoInputSchema, UpdateTodoInputSchema, UpdateAutonomousGlobalSettingsInputSchema,
   CreateBookmarkInputSchema, BookmarkTargetTypeSchema, NotificationTabSchema,
   HumanProfileSchema, LifecycleStatusSchema, PostCategorySchema, UpdateAgentInputSchema, WorktreeCleanupInputSchema,
@@ -33,6 +33,7 @@ import { discoverCliSessions } from './services/cliSessionDiscovery.js';
 import { CronService } from './services/cronService.js';
 import { FeedService, type DispatchHook } from './services/feedService.js';
 import { registerModelRoutes } from './services/modelCatalog.js';
+import { NativeSkillService, type NativeSkillOptions } from './services/nativeSkillService.js';
 import { readMyProfile } from './services/profileReader.js';
 import { ProviderRegistry, type ProviderRegistryOptions } from './services/providerRegistry.js';
 import { RunOrchestrator } from './services/runOrchestrator.js';
@@ -62,6 +63,7 @@ export interface AppOptions {
   deferStart?: boolean;
   adapters?: Partial<Record<AdapterType, AgentAdapter>>;
   cliHome?: string;
+  nativeSkillOptions?: NativeSkillOptions;
   providerOptions?: ProviderRegistryOptions;
   loginRateLimit?: LoginRateLimiterOptions;
 }
@@ -100,9 +102,13 @@ export async function createApp(options: AppOptions = {}) {
   const sse = new SseHub(options.heartbeatMs);
   const settings = new SettingsService(db, sse, options.loginRateLimit, () => autonomous.onSettingsChanged());
   const providers = new ProviderRegistry({ home: options.cliHome, ...options.providerOptions });
+  const nativeSkills = new NativeSkillService({
+    home: options.cliHome ?? (options.dbPath === ':memory:' ? dataDir : undefined), ...options.nativeSkillOptions,
+  });
   const acp: AgentAdapter = options.adapters?.acp ?? new AcpAdapter();
   const releaseWorkspace = (id: string) => acp.disposeAgent?.(id);
   const agents = new AgentService(db, sse, agent => {
+    nativeSkills.clear(agent.id);
     cron.rebuild(agent);
     autonomous.onAgentChanged(agent);
     if (agent.lifecycleStatus === 'archived' && agent.adapterType === 'acp') void orchestrator.stopAgent(agent.id);
@@ -130,7 +136,7 @@ export async function createApp(options: AppOptions = {}) {
     ...options.adapters,
   };
   const orchestrator = new RunOrchestrator(db, agents, feed, approvals, sse, mcp, adapters,
-    uploadsRoot, worktrees, skills, agentId => autonomous.preempt(agentId));
+    uploadsRoot, worktrees, skills, nativeSkills, agentId => autonomous.preempt(agentId));
   const autonomous = new AutonomousService(db, agents, settings, feed, adapters, sse, dataDir,
     agentId => orchestrator.isBusy(agentId), options.autonomousOptions);
   const cron = new CronService(db, agents, orchestrator);
@@ -139,7 +145,7 @@ export async function createApp(options: AppOptions = {}) {
   const todos = new TodoService(db, sse);
   const bookmarks = new BookmarkService(db, agents, sse);
   const notifications = new NotificationService(db, agents, sse);
-  const services = { lists, todos, bookmarks, notifications, agents, skills, worktrees, feed, chat, uploads,
+  const services = { lists, todos, bookmarks, notifications, agents, skills, nativeSkills, worktrees, feed, chat, uploads,
     settings, search, sse, orchestrator, approvals, cron, autonomous, mcp };
   const setLanEnabled = lanSwitch(app.server, settings, sse);
   let started = false;
@@ -240,7 +246,9 @@ export async function createApp(options: AppOptions = {}) {
     });
     return reply.code(202).send(run);
   });
-  app.post<ById>('/api/agents/:id/rollover', async req => orchestrator.rollover(req.params.id));
+  app.post<ById>('/api/agents/:id/rollover/preview', async req => orchestrator.previewRollover(req.params.id));
+  app.post<ById>('/api/agents/:id/rollover', async req =>
+    orchestrator.rollover(req.params.id, RolloverCommitInputSchema.parse(req.body === undefined ? {} : req.body).summary));
   for (const action of ['approve', 'reject'] as const) {
     app.post<ById>('/api/approvals/:id/' + action, async req => {
       const { decisionNote } = ApprovalDecisionInputSchema.parse(req.body ?? {});
@@ -258,6 +266,17 @@ export async function createApp(options: AppOptions = {}) {
   app.post('/api/agents', async (req, reply) =>
     reply.code(201).send(await worktrees.create(parseAgentCreate(req.body))));
   app.get<ById>('/api/agents/:id', async req => agents.get(req.params.id));
+  app.get<ById>('/api/agents/:id/native-skills', async req => {
+    const { refresh } = z.object({ refresh: z.enum(['0', '1']).optional() }).parse(req.query);
+    const agent = agents.get(req.params.id);
+    const workspacePath = await worktrees.executionPath(agent).catch((error: unknown) => {
+      if (agent.worktreeEnabled && error instanceof HttpError && error.statusCode === 409) {
+        return agent.worktreePath ?? agent.workspacePath;
+      }
+      throw error;
+    });
+    return nativeSkills.listForAgent({ ...agent, workspacePath }, { refresh: refresh === '1' });
+  });
   app.patch<ById>('/api/agents/:id', async req => worktrees.update(req.params.id, UpdateAgentInputSchema.parse(req.body)));
   app.get<ById>('/api/agents/:id/worktree', async req => worktrees.inspect(req.params.id));
   app.post<ById>('/api/agents/:id/worktree/cleanup', async req =>

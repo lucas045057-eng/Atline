@@ -201,7 +201,8 @@ it('keeps metadata from a concurrent update when saving a different field', asyn
 
 it('shows members, edit and pin controls and prioritizes member mentions on the detail page', async () => {
   const user = userEvent.setup();
-  render(<Page initial={[list]} listId="l1" />);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ agentId: 'a2', syntax: 'dollar', skills: [] })));
+  render(<Page initial={[other, list]} listId="l1" />);
   expect(screen.getByRole('link', { name: /返回/ })).toHaveAttribute('href', '/lists');
   expect(screen.getByRole('heading', { name: '园艺' })).toBeVisible();
   expect(screen.getByRole('link', { name: /向日葵/ })).toHaveAttribute('href', '/agents/a2');
@@ -209,7 +210,11 @@ it('shows members, edit and pin controls and prioritizes member mentions on the 
   expect(screen.getByRole('button', { name: '编辑' })).toBeEnabled();
   expect(screen.getByText('筛选后的动态')).toBeVisible();
   await user.type(screen.getByRole('textbox'), '@');
-  expect(screen.getAllByRole('option')[0]).toHaveAccessibleName(/@sun/);
+  const options = screen.getAllByRole('option');
+  expect(options[0]).toHaveAccessibleName(/园艺.*1 位 Agent/);
+  expect(options[1]).toHaveAccessibleName(/日报/);
+  expect(options[2]).toHaveAccessibleName(/@sun/);
+  expect(options[3]).toHaveAccessibleName(/@ivy/);
   await user.keyboard('{Enter}');
   expect(screen.getByRole('textbox')).toHaveValue('@sun ');
 });

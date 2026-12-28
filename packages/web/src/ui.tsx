@@ -28,9 +28,11 @@ export function Brand() {
 type Exit = () => void;
 const RequestExit = createContext<(exit: Exit) => void>(exit => exit());
 
-export function ModalExit({ onExit, className, children }: { onExit: Exit; className: string; children: ReactNode }) {
+export function ModalExit({ onExit, className, children, disabled }: {
+  onExit: Exit; className: string; children: ReactNode; disabled?: boolean;
+}) {
   const request = useContext(RequestExit);
-  return <button type="button" className={className} onClick={() => request(onExit)}>{children}</button>;
+  return <button type="button" className={className} disabled={disabled} onClick={() => request(onExit)}>{children}</button>;
 }
 
 interface ModalProps {

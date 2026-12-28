@@ -137,10 +137,11 @@ function AppShell({ auth }: { auth: AuthStatus }) {
       <div className="feed-sheet home-sheet">
         {state && <div className="home-editor">
           <Avatar avatar={state.settings.humanProfile.avatar} />
-          <PostComposer agents={agents} skills={state.skills} priorityAgentIds={selected?.agentIds} onEvent={event => {
-            onEvent(event);
-            if (tab === 'agents' && location.pathname + location.search === feedHref(tab)) navigate('/');
-          }} />
+          <PostComposer agents={agents} lists={state.lists} skills={state.skills}
+            priorityListId={selected?.id} priorityAgentIds={selected?.agentIds} onEvent={event => {
+              onEvent(event);
+              if (tab === 'agents' && location.pathname + location.search === feedHref(tab)) navigate('/');
+            }} />
         </div>}
         {timeline}
       </div>
@@ -167,7 +168,7 @@ function AppShell({ auth }: { auth: AuthStatus }) {
   } else if (view.page === 'skills') {
     content = <SkillsPage skills={state.skills} agents={agents} isLoopback={auth.isLoopback} onEvent={onEvent} />;
   } else if (view.tag) {
-    content = <TagPage tag={view.tag} agents={agents} skills={state.skills} onEvent={onEvent}>{sheet}</TagPage>;
+    content = <TagPage tag={view.tag} agents={agents} lists={state.lists} skills={state.skills} onEvent={onEvent}>{sheet}</TagPage>;
   } else if (profile) {
     content = <AgentProfile key={profile.id} agent={profile} agents={agents} skills={state.skills} runs={runs} metrics={metrics}
       autonomousStatus={state.autonomousByAgent?.[profile.id]} autonomousRevision={garden.autonomousRevision}

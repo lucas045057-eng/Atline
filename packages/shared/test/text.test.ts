@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  availableSkillSlug, extractSkillInvocations, generateSkillSlug, parseSkillMarkdown, SkillSlugSchema,
+  availableSkillSlug, extractNativeSkillCommand, extractSkillInvocations, generateSkillSlug, parseSkillMarkdown, SkillSlugSchema,
   extractMentions, generateHandleSlug, HandleSchema, isNoUpdateResponse, isValidHandle,
 } from '../src/index.js';
 
@@ -44,6 +44,39 @@ describe('extractSkillInvocations', () => {
     const text = '/review/file /review.txt /review?view=all /check. /done?';
     expect(extractSkillInvocations(text, ['review', 'check', 'done'])).toEqual(['check', 'done']);
   });
+
+  it('does not mistake plugin or Pi commands for a Z skill', () => {
+    expect(extractSkillInvocations('/toolkit:plan /skill:foo', ['toolkit', 'skill'])).toEqual([]);
+  });
+});
+
+describe('extractNativeSkillCommand', () => {
+  it.each([
+    ['/EXPLAIN  解释一下', 'explain', '解释一下'],
+    ['@antigravity /explain 解释一下', 'explain', '@antigravity 解释一下'],
+    ['@claude @codex  /Toolkit:review   设计方案', 'toolkit:review', '@claude @codex 设计方案'],
+    ['$中文.test_2-X', '中文.test_2-x', ''],
+    ['先看这里 /explain 后看 /explain\n  保留缩进', 'explain', '先看这里 后看 /explain\n  保留缩进'],
+  ])('removes only the first known command from %j', (text, command, rest) => {
+    expect(extractNativeSkillCommand(text, [command].values())).toEqual({ command, rest });
+  });
+
+  it('ignores code, paths, URLs, and prefixes of longer commands', () => {
+    const text = [
+      '`/explain` ``$explain``', '```ts', '/explain', '```', '~~~', '$explain', '~~~',
+      'https://x/explain ./explain /api/skills /explain?x=y /explain\\file /explain:sub /explain.md /explain-more',
+      '/资料/explain /explain#section /explain%2Ffile',
+    ].join('\n');
+    const commands = ['explain', 'api', 'skills'];
+    expect(extractNativeSkillCommand(text, commands)).toBeNull();
+    expect(extractNativeSkillCommand(text + '\n$explain', commands)).toEqual({ command: 'explain', rest: text });
+  });
+
+  it('limits full commands to 120 characters', () => {
+    const command = 'a'.repeat(120);
+    expect(extractNativeSkillCommand('/' + command, [command])).toEqual({ command, rest: '' });
+    expect(extractNativeSkillCommand('/' + command + 'b', [command, command + 'b'])).toBeNull();
+  });
 });
 
 describe('parseSkillMarkdown', () => {
@@ -58,9 +91,22 @@ describe('parseSkillMarkdown', () => {
     expect(parseSkillMarkdown('---\nname: xyz\n---oops')).toEqual({ content: '---\nname: xyz\n---oops' });
   });
 
-  it('skips block scalars and nested properties in frontmatter', () => {
+  it('folds description lines while ignoring nested properties in frontmatter', () => {
     expect(parseSkillMarkdown('---\nmetadata:\n  name: nested\ndescription: >-\n  several\n  lines\n---\n步骤'))
-      .toEqual({ content: '步骤' });
+      .toEqual({ description: 'several lines', content: '步骤' });
+  });
+
+  it.each(['>', '>-', '|', '|-'])('reads %s descriptions and top-level invocation flags', marker => {
+    const raw = ['---', 'description: ' + marker, '  first: line', '  second', '', '  third',
+      'user-invocable: false', 'name: demo', 'metadata:', '  user-invocable: true', '---', 'body'].join('\r\n');
+    const description = marker.startsWith('>') ? 'first: line second\nthird' : 'first: line\nsecond\n\nthird';
+    expect(parseSkillMarkdown(raw)).toEqual({ name: 'demo', description, userInvocable: false, content: 'body' });
+  });
+
+  it('recognizes explicit boolean flags only', () => {
+    expect(parseSkillMarkdown('---\nuser-invocable: true\n---')).toEqual({ userInvocable: true, content: '' });
+    expect(parseSkillMarkdown('---\nuser-invocable: false # internal\n---')).toEqual({ userInvocable: false, content: '' });
+    expect(parseSkillMarkdown('---\nuser-invocable: invalid\n---')).toEqual({ content: '' });
   });
 });
 

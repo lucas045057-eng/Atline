@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ContextUsageSchema, RunUsageSchema, RolloverCommitInputSchema,
   PermissionModeSchema, permissionRank, defaultAutonomousAgentConfig,
   extractHashtags, CreateAgentListInputSchema, UpdateAgentListInputSchema, CreateBookmarkInputSchema,
   NotificationsResponseSchema, TrendingTagSchema, DetectedProviderSchema, ProviderIdSchema, inferProviderId,
@@ -8,11 +9,30 @@ import {
   CreateDirectMessageInputSchema, CreatePostInputSchema, EvidenceBundleSchema,
   FeedTabSchema, HumanProfileSchema, RunTriggerTypeSchema, LifecycleStatusSchema, ModelCatalogSchema,
   RunStatusSchema, SendDirectMessageResultSchema, SseEventSchema,
+  NativeSkillCatalogSchema, NativeSkillSchema, NativeSkillSourceSchema,
   CreateSkillInputSchema, InspectedSkillSchema, InspectSkillPathInputSchema, SkillSchema, UpdateSkillInputSchema,
   UpdateAgentInputSchema, WorktreeCleanupInputSchema, WorktreeStatusSchema,
 } from '../src/index.js';
 
 const now = '2026-02-03T00:00:00.000Z';
+it('distinguishes unknown context from zero and validates provider measurements', () => {
+  const usage = { source: 'provider_reported', measuredAt: now, segmentIndex: 1, usedTokens: null, percent: null };
+  expect(ContextUsageSchema.parse(usage)).toEqual(usage);
+  for (const invalid of [{ usedTokens: -1 }, { percent: 101 }, { segmentIndex: 0 }, { measuredAt: 'yesterday' }]) {
+    expect(ContextUsageSchema.safeParse({ ...usage, ...invalid }).success).toBe(false);
+  }
+  expect(RunUsageSchema.safeParse({ inputTokens: 1.5 }).success).toBe(false);
+  expect(RunUsageSchema.safeParse({ durationMs: -1 }).success).toBe(false);
+});
+
+it('allows an omitted rollover edit but rejects blank, oversized and unexpected fields', () => {
+  expect(RolloverCommitInputSchema.parse({})).toEqual({});
+  expect(RolloverCommitInputSchema.parse({ summary: ' edited ' })).toEqual({ summary: 'edited' });
+  for (const invalid of [{ summary: ' ' }, { summary: 'x'.repeat(20_001) }, { sessionRef: 'other' }]) {
+    expect(RolloverCommitInputSchema.safeParse(invalid).success).toBe(false);
+  }
+});
+
 it('indexes complete hashtags outside Markdown code, headings and URL fragments', () => {
   expect(extractHashtags('记录一下#宣传片 #DemoProject-002 #demoproject-002 #A_B #42 #foo.bar #宣传片'))
     .toEqual(['宣传片', 'demoproject-002', 'a_b', '42', 'foo']);
@@ -41,6 +61,31 @@ const agent = {
   cronExpr: null, cronPrompt: null,
   cronEnabled: false, cronCatchUpEnabled: true, lastScheduledSlot: null, createdAt: now, updatedAt: now,
 };
+
+describe('native skills', () => {
+  const skill = { name: '审阅', command: 'toolkit:review', plugin: 'toolkit', source: 'plugin' };
+
+  it('returns only lightweight public metadata and validates the harness and syntax', () => {
+    const catalog = { agentId: 'a', providerId: 'claude_code', wslDistro: 'Ubuntu', syntax: 'slash' };
+    const input = { ...skill, name: ' 审阅 ', command: ' toolkit:review ', plugin: ' toolkit ', content: 'secret', path: '/local' };
+    expect(NativeSkillCatalogSchema.parse({ ...catalog, skills: [input] }))
+      .toEqual({ ...catalog, skills: [{ ...skill, description: '' }] });
+    for (const syntax of ['slash', 'dollar', 'pi_skill']) {
+      expect(NativeSkillCatalogSchema.safeParse({ agentId: 'a', syntax, skills: [] }).success).toBe(true);
+    }
+    for (const patch of [{ agentId: '' }, { providerId: 'other' }, { syntax: 'raw' }, { wslDistro: '../host' }]) {
+      expect(NativeSkillCatalogSchema.safeParse({ ...catalog, skills: [], ...patch }).success).toBe(false);
+    }
+  });
+
+  it('bounds menu fields and restricts sources', () => {
+    expect(NativeSkillSourceSchema.options).toEqual(['runtime', 'project', 'user', 'plugin', 'shared', 'builtin']);
+    for (const patch of [
+      { source: 'local' }, { name: ' ' }, { command: ' ' }, { plugin: ' ' }, { name: 'a'.repeat(121) },
+      { command: 'x'.repeat(121) }, { plugin: 'x'.repeat(81) }, { description: 'x'.repeat(301) },
+    ]) expect(NativeSkillSchema.safeParse({ ...skill, ...patch }).success).toBe(false);
+  });
+});
 
 describe('skill packs', () => {
   it('validates stored skills, change events and path previews', () => {
@@ -327,7 +372,7 @@ describe('direct messages', () => {
       localSourcePath: null, mimeType: 'text/plain', sizeBytes: 1, isImage: false, createdAt: now, url: '/files/f' }],
   };
   const run = {
-    id: 'r', agentId: 'a', triggerType: 'direct_message', postId: null, triggerCommentId: null, promptText: '私聊',
+    usage: null, id: 'r', agentId: 'a', triggerType: 'direct_message', postId: null, triggerCommentId: null, promptText: '私聊',
     status: 'queued', currentStep: '', logTail: '', errorMessage: null, permissionOverride: null, startedAt: null,
     finishedAt: null, createdAt: now,
   };

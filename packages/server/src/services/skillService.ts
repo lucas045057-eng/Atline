@@ -14,7 +14,6 @@ import type { SseHub } from './sseHub.js';
 
 const MAX_SKILL_BYTES = 256 * 1024;
 const MAX_SKILL_CHARS = 24_000;
-const MAX_RUN_SKILL_CHARS = 48_000;
 const truncation = '\n\n[内容已截断]';
 const selectSkill = `SELECT s.*, (SELECT json_group_array(agent_id ORDER BY added_at, rowid)
   FROM agent_skills WHERE skill_id=s.id) AS agent_ids FROM skills s`;
@@ -172,17 +171,27 @@ export class SkillService {
     return data;
   }
 
-  resolveForRun(agent: Agent, promptText: string): ResolvedSkill[] {
-    const ids = new Set(agent.skillIds);
-    if (promptText.includes('/')) {
+  private invocationIds(prompt: string, allow: boolean) {
+    const invoked = new Set<string>();
+    if (allow && prompt.includes('/')) {
       const slugToId = new Map(this.db.prepare('SELECT slug, id FROM skills').all()
         .map(row => [String(row.slug), String(row.id)]));
-      for (const slug of extractSkillInvocations(promptText, slugToId.keys())) ids.add(slugToId.get(slug)!);
+      for (const slug of extractSkillInvocations(prompt, slugToId.keys())) invoked.add(slugToId.get(slug)!);
     }
+    return invoked;
+  }
+
+  resolveGroups(agent: Agent, prompt: string, allowInlineInvocations: boolean) {
+    const equipped = this.resolve(new Set(agent.skillIds), 32_000);
+    const invoked = this.invocationIds(prompt, allowInlineInvocations);
+    for (const id of agent.skillIds) invoked.delete(id);
+    return { equipped, invoked: this.resolve(invoked, MAX_SKILL_CHARS) };
+  }
+
+  private resolve(ids: Set<string>, remaining: number): ResolvedSkill[] {
     if (!ids.size) return [];
     const lookup = this.db.prepare('SELECT slug,name,source_mode,source_path,content FROM skills WHERE id=?');
     const skills: ResolvedSkill[] = [];
-    let remaining = MAX_RUN_SKILL_CHARS;
     for (const id of ids) {
       if (remaining <= 0) break;
       const row = lookup.get(id);

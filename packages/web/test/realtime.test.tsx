@@ -8,7 +8,7 @@ import { useGarden } from '../src/useGarden';
 
 const post = makePost();
 const run: AgentRun = {
-  id: 'r1', agentId: 'a1', postId: post.id, status: 'running', triggerType: 'comment',
+  id: 'r1', agentId: 'a1', postId: post.id, status: 'running', triggerType: 'comment', usage: null,
   currentStep: '读取文件', logTail: '初始', createdAt: post.createdAt, startedAt: post.createdAt,
   finishedAt: null, errorMessage: null, triggerCommentId: null, permissionOverride: null, promptText: '',
 };
@@ -156,6 +156,24 @@ it('propagates a changed WSL tool binding to the profile, chat list and active c
   expect(next.agents[0]).toEqual(updated);
   expect(next.chats[0]?.agent).toEqual(updated);
   expect(next.chat?.agent).toEqual(updated);
+});
+
+it.each(['agent.updated', 'agent.status'] as const)('refreshes context in the open chat and list on %s after both turns', type => {
+  const current = agent();
+  const state = snapshot({ tab: 'all', chat: { agentId: current.id } }, [current], settings, { items: [], nextCursor: null });
+  state.chat = { agent: current, turns: [], activeRuns: [], approvals: [] };
+  state.chats = [{ agent: current, lastTurn: null, activeRuns: [], pendingApprovals: 0, unreadOrPending: false }];
+  const user = { id: 't1', agentId: current.id, segmentIndex: 1, role: 'user' as const, content: '你好',
+    createdAt: '2026-12-19T01:30:00.000Z', isBookmarked: false, attachments: [], meta: {}, runId: null };
+  const reply = { ...user, id: 't2', role: 'assistant' as const, content: '早上好', createdAt: '2026-12-19T01:30:01.000Z' };
+  const sent = applyEvent(state, { type: 'turn.created', data: user });
+  const answered = applyEvent(sent, { type: 'turn.created', data: reply });
+  const updated = agent({ segmentTurnCount: 2, pendingBackgroundCount: 1, contextUsage: {
+    source: 'provider_reported', segmentIndex: 1, usedTokens: 86_400, windowTokens: 200_000, measuredAt: reply.createdAt,
+  } });
+  const next = applyEvent(answered, { type, data: updated });
+  expect(next.chat).toMatchObject({ agent: updated, turns: [user, reply] });
+  expect(next.chats).toMatchObject([{ agent: updated, lastTurn: reply }]);
 });
 
 it('keeps a bounded incremental tail, ignores stale database log snapshots and retires completed runs', () => {

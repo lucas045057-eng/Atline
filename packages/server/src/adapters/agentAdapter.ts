@@ -1,6 +1,7 @@
 import type {
-  Agent, AgentRun, Attachment, ConversationTurn, EvidenceBundle, PermissionMode,
+  Agent, AgentRun, ContextUsage, RunUsage, Attachment, ConversationTurn, EvidenceBundle, NativeSkill, PermissionMode,
 } from '@z/shared';
+import type { PromptState } from './cliInput.js';
 
 export interface DocumentExcerpt {
   name: string;
@@ -16,10 +17,23 @@ export interface ResolvedSkill {
   truncated?: boolean;
 }
 
+export interface AdapterUsageUpdate {
+  context: Omit<ContextUsage, 'measuredAt' | 'segmentIndex'>;
+  usage: RunUsage;
+}
+
 export interface AdapterRunContext {
+  ephemeralSession?: boolean;
+  promptState?: PromptState;
+  invokedSkills?: ResolvedSkill[];
+  backgroundUpdates?: string[];
+  onUsage?: (update: AdapterUsageUpdate) => void;
   agent: Agent;
   run: AgentRun;
   prompt: string;
+  postContext?: string;
+  nativeSkill?: { command: string; rest: string };
+  onNativeCommands?: (skills: NativeSkill[]) => void;
   /** localSourcePath is resolved against the upload root for this invocation. */
   attachments: Attachment[];
   /** Local excerpts are transient. Never put them on the stored turn or run. */
@@ -40,6 +54,7 @@ export interface AdapterRunContext {
 }
 
 export interface AdapterRunResult {
+  usage?: RunUsage;
   replyText: string;
   sessionRef?: string | null;
   evidence?: EvidenceBundle;

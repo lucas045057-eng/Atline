@@ -1,11 +1,24 @@
 import { z } from 'zod';
-import { AdapterTypeSchema, AgentSchema, ProviderIdSchema, ReasoningEffortSchema, ServiceTierSchema } from './agents.js';
+import { AdapterTypeSchema, AgentSchema, ProviderIdSchema, ReasoningEffortSchema, ServiceTierSchema, WslDistroSchema } from './agents.js';
 import { AutonomousGlobalSettingsPublicSchema, AutonomousStatusSchema, defaultAutonomousGlobalSettingsPublic } from './autonomous.js';
 import { SkillSlugSchema } from './text.js';
 import {
   AgentRunSchema, ApprovalRequestSchema, AttachmentSchema, CommentSchema,
   ConversationTurnSchema, PostSchema,
 } from './activity.js';
+
+export const RolloverHandoffSchema = z.strictObject({
+  goal: z.string(), decisions: z.array(z.string()), inProgress: z.array(z.string()),
+  artifacts: z.array(z.string()), recentContext: z.array(z.string()),
+});
+export type RolloverHandoff = z.infer<typeof RolloverHandoffSchema>;
+export const RolloverPreviewResponseSchema = z.strictObject({
+  summary: z.string(), handoff: RolloverHandoffSchema.nullable(), source: z.enum(['llm', 'fallback']),
+  turnCount: z.int().nonnegative(), pendingBackgroundCount: z.int().nonnegative(), warning: z.string().optional(),
+});
+export type RolloverPreviewResponse = z.infer<typeof RolloverPreviewResponseSchema>;
+export const RolloverCommitInputSchema = z.strictObject({ summary: z.string().trim().min(1).max(20_000).optional() });
+export type RolloverCommitInput = z.infer<typeof RolloverCommitInputSchema>;
 
 export const DetectedProviderSchema = z.object({
   key: z.string().min(1),
@@ -50,6 +63,27 @@ export const ModelCatalogSchema = z.object({
   models: z.array(ModelOptionSchema),
 });
 export type ModelCatalog = z.infer<typeof ModelCatalogSchema>;
+
+export const NativeSkillSourceSchema = z.enum(['runtime', 'project', 'user', 'plugin', 'shared', 'builtin']);
+export type NativeSkillSource = z.infer<typeof NativeSkillSourceSchema>;
+
+export const NativeSkillSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  command: z.string().trim().min(1).max(120),
+  description: z.string().max(300).default(''),
+  source: NativeSkillSourceSchema,
+  plugin: z.string().trim().min(1).max(80).optional(),
+});
+export type NativeSkill = z.infer<typeof NativeSkillSchema>;
+
+export const NativeSkillCatalogSchema = z.object({
+  agentId: z.string().min(1),
+  providerId: ProviderIdSchema.optional(),
+  wslDistro: WslDistroSchema.optional(),
+  syntax: z.enum(['slash', 'dollar', 'pi_skill']),
+  skills: z.array(NativeSkillSchema),
+});
+export type NativeSkillCatalog = z.infer<typeof NativeSkillCatalogSchema>;
 
 export const HumanProfileSchema = z.strictObject({
   displayName: z.string().trim().min(1),

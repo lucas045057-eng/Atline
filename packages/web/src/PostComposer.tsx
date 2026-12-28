@@ -1,14 +1,19 @@
 import { useState } from 'react';
 import { LockKeyhole, Send } from 'lucide-react';
-import { extractMentions, indexAgentHandles, type Agent, type Comment, type Post, type Skill, type SseEvent } from '@z/shared';
+import {
+  extractMentions, indexAgentHandles, type Agent, type AgentList, type Comment, type Post, type Skill, type SseEvent,
+} from '@z/shared';
 import { errorText, post } from './api';
 import { useComposerFiles, useComposerPicker } from './composerFields';
+import { useNativeSkills } from './useNativeSkills';
 
 interface Props {
   agents: Agent[];
+  lists?: AgentList[];
   skills?: Skill[];
   onEvent: (event: SseEvent) => void;
   priorityAgentIds?: string[];
+  priorityListId?: string;
   initialBody?: string;
   postId?: string;
   parentCommentId?: string;
@@ -17,29 +22,36 @@ interface Props {
 }
 
 export function PostComposer({
-  agents, skills = [], onEvent, priorityAgentIds, initialBody = '', postId, parentCommentId, replyTo, onSent,
+  agents, lists, skills = [], onEvent, priorityAgentIds, priorityListId, initialBody = '',
+  postId, parentCommentId, replyTo, onSent,
 }: Props) {
   const [body, setBody] = useState(initialBody);
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const { files, upload, uploading, previews, uploadButton, clearFiles } = useComposerFiles(sending, setError);
-  const picker = useComposerPicker({ body, setBody, disabled: sending, agents, priorityAgentIds, skills });
   const handles = indexAgentHandles(agents);
   const mentioned = extractMentions(body, handles.keys());
   const implicit = postId && !mentioned.length ? replyTo : undefined;
   if (implicit) mentioned.push(implicit);
-  const targets = new Set<string>();
+  const targets = new Set<Agent>();
   for (const handle of mentioned) {
     const agent = handles.get(handle);
-    if (agent && agent.lifecycleStatus !== 'archived') targets.add(agent.handle);
+    if (agent && agent.lifecycleStatus !== 'archived') targets.add(agent);
   }
+  const targetAgents = [...targets];
+  const native = useNativeSkills(targetAgents);
+  const picker = useComposerPicker({
+    body, setBody, disabled: sending, agents, lists, priorityAgentIds, priorityListId, skills, targetCount: targets.size,
+    nativeSkills: native.skills, onRefreshNativeSkills: native.refresh, loading: native.loading,
+  });
   function recipient() {
     if (uploading) return '附件上传中…';
-    const hint = picker.invoked ? ' · 技能 ' + picker.invoked : '';
+    const hint = picker.invoked ? (picker.nativeInvoked ? ' · Z 技能 ' : ' · 技能 ') + picker.invoked : '';
     if (!targets.size) return postId ? '仅评论' + hint : <><LockKeyhole size={13} />仅私密备忘{hint}</>;
-    if (implicit && picker.invoked) return '将调用 ' + picker.invoked;
-    return '将通知 @' + [...targets].join('、@') + hint;
+    const recipients = '将通知 @' + targetAgents.map(agent => agent.handle).join('、@');
+    if (implicit && picker.invoked && !picker.nativeInvoked) return <>{recipients} · <span>将调用 {picker.invoked}</span></>;
+    return recipients + hint + (picker.nativeInvoked ? ' · 原生技能 ' + picker.nativeInvoked : '');
   }
 
   const canSend = !sending && !uploading && Boolean(body.trim() || files.length);
@@ -74,12 +86,19 @@ export function PostComposer({
     <div className="relative">
       <textarea ref={picker.input} {...picker.fieldProps} rows={1} autoFocus={Boolean(postId)} disabled={sending}
         aria-label={postId ? '写评论' : '写动态'} value={body}
-        placeholder={postId ? '写下评论，也可以 @其他 Agent…' : '记一条备忘，或 @某个 Agent 派活…（支持粘贴截图）'}
+        placeholder={postId ? '写下评论，Enter 发送，Shift + Enter 换行…' : '记一条备忘，或 @某个 Agent 派活…（支持粘贴截图）'}
         onKeyDown={event => {
+          if (postId) {
+            if (event.key === 'Enter' && event.shiftKey) return;
+            if (picker.handleKey(event) || event.key !== 'Enter') return;
+            event.preventDefault();
+            if (!event.repeat) void submit();
+            return;
+          }
           if (picker.handleKey(event)) return;
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
-            event.currentTarget.form?.requestSubmit();
+            if (!event.repeat) void submit();
           }
         }}
         onPaste={e => {
@@ -90,7 +109,7 @@ export function PostComposer({
     </div>
     {previews}
     {error && <p role="alert" className="error">{error}</p>}
-    <div className="composer-bar">
+    <div className={'composer-bar' + (picker.nativeInvoked ? ' with-native-skill' : '')}>
       {uploadButton}
       {picker.buttons}
       <span className={'recipient ' + (targets.size ? 'addressed' : '')} aria-live="polite">{recipient()}</span>

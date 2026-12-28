@@ -45,6 +45,7 @@ function setup(intercept?: (url: URL) => Promise<Response> | undefined) {
       case '/api/search': return Response.json([{ entityId: 'p3', postId: 'p3', entityType: 'post', body: '日历调整', evidenceNames: '', agentName: '园丁' }]);
       case '/api/posts/p3': return Response.json(makePost({ id: 'p3', body: '日历调整详情' }));
       case '/api/agents/a1/runs': return Response.json([]);
+      case '/api/agents/a1/native-skills': return Response.json({ agentId: 'a1', syntax: 'dollar', skills: [] });
       default: throw new Error('未预期的请求 ' + path);
     }
   });
@@ -114,7 +115,7 @@ it('opens 私聊 from navigation and merges racing SSE turns, streaming logs and
   const run: AgentRun = {
     id: 'r', agentId: ivy.id, postId: null, triggerType: 'direct_message', status: 'running',
     promptText: '你在忙吗', startedAt: ivy.createdAt, createdAt: ivy.createdAt, finishedAt: null,
-    triggerCommentId: null, errorMessage: null, currentStep: '查询日程', logTail: '', permissionOverride: null,
+    triggerCommentId: null, errorMessage: null, currentStep: '查询日程', logTail: '', permissionOverride: null, usage: null,
   };
   const summary: ChatSummary = { agent: ivy, lastTurn: null, activeRuns: [run], pendingApprovals: 0, unreadOrPending: true };
   const turn: ConversationTurn = {
@@ -200,7 +201,7 @@ it('keeps the work panel, shortcuts and tabs in sync across routes and live stat
 const dm: AgentRun = {
   id: 'dm', agentId: 'a1', postId: null, triggerType: 'direct_message', status: 'running',
   promptText: '私密需求', startedAt: agent().createdAt, createdAt: agent().createdAt, finishedAt: null,
-  triggerCommentId: null, errorMessage: null, currentStep: 'cat confidential.txt', logTail: '执行日志', permissionOverride: null,
+  triggerCommentId: null, errorMessage: null, currentStep: 'cat confidential.txt', logTail: '执行日志', permissionOverride: null, usage: null,
 };
 
 it('counts completed unread conversations until the corresponding reply enters the viewport', async () => {
@@ -505,19 +506,23 @@ const list: AgentList = { id: 'l1', name: '创作', agentIds: ['a2'], descriptio
   pinOrder: 1, createdAt: agent().createdAt, updatedAt: agent().createdAt };
 
 it('orders pinned home tabs, filters by list, prioritizes members, and falls back when unpinned', async () => {
-  let lists = [list, { ...list, id: 'l2', name: '园艺', pinOrder: 0 }];
+  let lists = [{ ...list, id: 'l2', name: '园艺', pinOrder: 2, agentIds: ['a1'] }, list];
   const { user, fetch, emit } = setup(url => {
     if (url.pathname === '/api/lists') return Promise.resolve(Response.json(lists));
     if (url.pathname === '/api/agents') return Promise.resolve(Response.json([agent(), agent({ id: 'a2', handle: 'pen', displayName: '画笔' })]));
   });
   await screen.findByRole('tab', { name: '创作' });
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['全部', '园艺', '创作']);
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['全部', '创作', '园艺']);
   await user.click(screen.getByRole('tab', { name: '创作' }));
   expect(location.search).toBe('?list=l1');
   expect(screen.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
   await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/feed?listId=l1', expect.anything()));
   await user.type(screen.getByLabelText('写动态'), '@');
-  expect(screen.getAllByRole('option')[0]).toHaveTextContent('画笔');
+  const options = screen.getAllByRole('option');
+  expect(options[0]).toHaveAccessibleName(/创作.*1 位 Agent/);
+  expect(options[1]).toHaveAccessibleName(/园艺/);
+  expect(options[2]).toHaveAccessibleName(/@pen/);
+  expect(options[3]).toHaveAccessibleName(/@ivy/);
   lists = [];
   emit({ type: 'lists.updated', data: lists });
   await waitFor(() => expect(location.search).toBe(''));
@@ -556,6 +561,20 @@ it('opens the same live todo list from the mobile header without showing a sideb
   } finally {
     desktop.matches = true;
   }
+});
+
+it('expands a live list in both the tag composer and a comment thread', async () => {
+  history.replaceState(null, '', '/tags/garden');
+  const { user, emit } = setup();
+  const post = await screen.findByLabelText('写动态');
+  await user.type(post, '@创作');
+  emit({ type: 'lists.updated', data: [{ ...list, agentIds: ['a1'] }] });
+  await user.keyboard('{Enter}');
+  expect(post).toHaveValue('#garden @ivy ');
+  await user.click(await screen.findByRole('button', { name: /评论 0/ }));
+  const reply = screen.getByLabelText('写评论');
+  await user.type(reply, '@创作{Enter}');
+  expect(reply).toHaveValue('@ivy ');
 });
 
 it('opens an encoded tag feed by clicking a hashtag in a post', async () => {
@@ -749,7 +768,7 @@ it('revalidates the open inbox on notification, approval and run events, and boo
     { type: 'run.status', data: {
       id: 'r', agentId: 'a1', postId: null, triggerType: 'direct_message', status: 'running',
       promptText: '你在忙吗', startedAt: agent().createdAt, createdAt: agent().createdAt, finishedAt: null,
-      triggerCommentId: null, errorMessage: null, currentStep: '查询日程', logTail: '', permissionOverride: null,
+      triggerCommentId: null, errorMessage: null, currentStep: '查询日程', logTail: '', permissionOverride: null, usage: null,
     } },
   ];
   for (const [i, event] of events.entries()) {

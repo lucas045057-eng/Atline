@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { win32 } from 'node:path';
 import { WslDistroSchema } from '@z/shared';
 
 export function isValidWslDistro(name: string): boolean {
@@ -17,6 +18,12 @@ export function toWslPath(path: string): string {
 export function fromWslPath(path: string): string | null {
   const match = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/.exec(path);
   return match ? match[1]!.toUpperCase() + ':\\' + (match[2] ?? '').replaceAll('/', '\\') : null;
+}
+
+export function wslUncPath(distro: string, path: string) {
+  if (path.startsWith('/') && !/[\\:]/.test(path) && !path.split('/').includes('..')) {
+    return win32.join('\\\\wsl.localhost', distro, path);
+  }
 }
 
 export function stripWslNotice(text: string): string {

@@ -138,6 +138,56 @@ describe('human routing', () => {
       ]);
   });
 
+  function expectCommentRun(replyId: string, handle: string) {
+    const runs = db.prepare(`SELECT a.handle, r.trigger_type, r.status FROM agent_runs r
+      JOIN agents a ON a.id = r.agent_id WHERE r.trigger_comment_id = ?`).all(replyId);
+    expect(runs).toEqual([{ handle, trigger_type: 'comment', status: 'queued' }]);
+  }
+
+  it('routes a plain reply on a human post to the agent who wrote the parent comment', () => {
+    const commenter = addAgent('agent_b');
+    const post = feed.createHumanPost({ body: '整理笔记' });
+    const parent = feed.createAgentComment(commenter.id, post.id, { body: '已整理' });
+    const reply = feed.createHumanComment(post.id, { body: '继续', parentCommentId: parent.id });
+    expectCommentRun(reply.id, commenter.handle);
+  });
+
+  it('routes a plain reply to the commenting agent B over the post author A', () => {
+    const author = addAgent('agent_a');
+    const commenter = addAgent('agent_b');
+    const post = feed.createAgentPost(author.id, { body: '进度' });
+    const parent = feed.createAgentComment(commenter.id, post.id, { body: '我来核对' });
+    const reply = feed.createHumanComment(post.id, { body: '继续', parentCommentId: parent.id });
+    expectCommentRun(reply.id, commenter.handle);
+  });
+
+  it('falls back to the agent who wrote the post for a plain reply to a human comment', () => {
+    const author = addAgent('agent_a');
+    const post = feed.createAgentPost(author.id, { body: '进度' });
+    const parent = feed.createHumanComment(post.id, { body: '先核对' });
+    const reply = feed.createHumanComment(post.id, { body: '再整理', parentCommentId: parent.id });
+    expectCommentRun(reply.id, author.handle);
+  });
+
+  it('does not dispatch a plain reply to an archived commenter on a human post', () => {
+    const commenter = addAgent('agent_b');
+    const post = feed.createHumanPost({ body: '整理笔记' });
+    const parent = feed.createAgentComment(commenter.id, post.id, { body: '已整理' });
+    agents.setLifecycle(commenter.id, 'archived');
+    feed.createHumanComment(post.id, { body: '继续', parentCommentId: parent.id });
+    expectNoDispatch();
+  });
+
+  it('lets an explicit mention of agent C override both the commenter and the post author', () => {
+    const author = addAgent('agent_a');
+    const commenter = addAgent('agent_b');
+    const target = addAgent('agent_c');
+    const post = feed.createAgentPost(author.id, { body: '进度' });
+    const parent = feed.createAgentComment(commenter.id, post.id, { body: '我来核对' });
+    const reply = feed.createHumanComment(post.id, { body: '@agent_c 请接手', parentCommentId: parent.id });
+    expectCommentRun(reply.id, target.handle);
+  });
+
   it('never redirects archived mentions to the author or routes to an archived author', () => {
     const author = addAgent('author');
     const post = feed.createAgentPost(author.id, { body: '日报' });

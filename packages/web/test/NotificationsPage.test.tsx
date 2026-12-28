@@ -16,7 +16,7 @@ const approval: ApprovalRequest = {
 const dm = { ...approval, id: 'dm', postId: null, commentId: null, title: '提交修改' };
 const run: AgentRun = {
   id: 'r1', agentId: ivy.id, postId: null, triggerType: 'cron', triggerCommentId: null, promptText: '',
-  status: 'failed', currentStep: '', logTail: '', errorMessage: '简报生成超时', permissionOverride: null,
+  status: 'failed', currentStep: '', logTail: '', errorMessage: '简报生成超时', permissionOverride: null, usage: null,
   startedAt: null, finishedAt: ivy.createdAt, createdAt: ivy.createdAt,
 };
 const items: NotificationItem[] = [

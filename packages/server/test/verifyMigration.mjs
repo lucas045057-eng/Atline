@@ -40,8 +40,14 @@ function verify(db) {
     delete agent.external_token_hash;
     delete agent.external_token_prefix;
   }
+  if (from < 15) {
+    for (const agent of before.agents) Object.assign(agent, { context_usage_json: null, prompt_state_json: null });
+    for (const run of before.agent_runs) run.usage_json = null;
+  }
   runMigrations(db);
-  assert.equal(version(), 14);
+  assert.equal(version(), 15);
+  assert(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='background_updates_pending'").get());
+  if (from < 15) assert.equal(db.prepare('SELECT count(*) AS total FROM background_updates').get().total, 0);
   const permission = db.prepare("SELECT dflt_value FROM pragma_table_info('agents') WHERE name='permission_mode'").get();
   assert.equal(permission.dflt_value, "'full_access'");
   if (from < 8) assert.equal(db.prepare('SELECT count(*) AS total FROM unread_chat_replies').get().total, 0);

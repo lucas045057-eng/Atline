@@ -93,12 +93,17 @@ export function availableSkillSlug(name: string, taken: (slug: string) => boolea
   return slug;
 }
 
-export function extractSkillInvocations(text: string, knownSlugs: Iterable<string>): string[] {
+function canonicalNames(names: Iterable<string>) {
   const known = new Map<string, string>();
-  for (const slug of knownSlugs) known.set(slug.toLowerCase(), slug);
+  for (const name of names) known.set(name.toLowerCase(), name);
+  return known;
+}
+
+export function extractSkillInvocations(text: string, knownSlugs: Iterable<string>): string[] {
+  const known = canonicalNames(knownSlugs);
   const found = new Set<string>();
   const tokens = /`+|~{3,}|(?<![\w@+%#./?&=:-])\/([a-z0-9\p{Script=Han}][a-z0-9\p{Script=Han}_-]{0,39})/giu;
-  const continuation = /^(?:[\w\p{Script=Han}/\\-]|\.[\w\p{Script=Han}]|\?[\w-]+=)/iu;
+  const continuation = /^(?:[\w\p{Script=Han}:/\\-]|\.[\w\p{Script=Han}]|\?[\w-]+=)/iu;
   for (const match of outsideCode(text, tokens)) {
     const slug = known.get(match[1]!.toLowerCase());
     if (slug && !continuation.test(text.slice(match.index + match[0].length))) found.add(slug);
@@ -106,17 +111,51 @@ export function extractSkillInvocations(text: string, knownSlugs: Iterable<strin
   return [...found];
 }
 
-export function parseSkillMarkdown(raw: string): { name?: string; description?: string; content: string } {
+export function extractNativeSkillCommand(text: string, knownCommands: Iterable<string>): { command: string; rest: string } | null {
+  const known = canonicalNames(knownCommands);
+  const tokens = /`+|~{3,}|(?<![\p{L}\p{N}_@+%#./\\?&=:$-])[/$]([\p{L}\p{N}_:.-]+)/gu;
+  for (const match of outsideCode(text, tokens)) {
+    if (match[1]!.length > 120) continue;
+    const command = known.get(match[1]!.toLowerCase());
+    if (!command) continue;
+    const after = text.slice(match.index + match[0].length);
+    if (/^(?:[/\\#%]|\?[\w-]+=)/.test(after)) continue;
+    const before = text.slice(0, match.index);
+    const rest = /[ \t]$/.test(before) && /^[ \t]/.test(after)
+      ? before.trimEnd() + ' ' + after.trimStart() : before + after;
+    return { command, rest: rest.trim() };
+  }
+  return null;
+}
+
+type SkillMetadata = { name?: string; description?: string; userInvocable?: boolean };
+
+export function parseSkillMarkdown(raw: string): SkillMetadata & { content: string } {
   const text = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const end = text.startsWith('---\n') && /\n---(?:\n|$)/.exec(text);
   if (!end) return { content: text.trim() };
-  const fields: { name?: string; description?: string } = {};
-  for (const line of text.slice(4, end.index).split('\n')) {
+  const fields: SkillMetadata = {};
+  const lines = text.slice(4, end.index).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
     const key = line.split(':', 1)[0];
-    if (key !== 'name' && key !== 'description') continue;
+    if (key !== 'name' && key !== 'description' && key !== 'user-invocable') continue;
     let value = line.slice(key.length + 1).trim();
-    if (/^[|>][+\d-]*(?:\s+#.*)?$/.test(value)) continue;
-    if (/^(['"]).*\1$/.test(value)) value = value.slice(1, -1).replace(/\\(['"])/g, '$1').trim();
+    if (key === 'user-invocable') {
+      const flag = /^(true|false)(?:\s+#.*)?$/i.exec(value);
+      if (flag) fields.userInvocable = flag[1]!.toLowerCase() === 'true';
+      continue;
+    }
+    if (/^[|>][+\d-]*(?:\s+#.*)?$/.test(value)) {
+      if (key !== 'description') continue;
+      const block: string[] = [];
+      while (i + 1 < lines.length && /^(?:\s|$)/.test(lines[i + 1]!)) block.push(lines[++i]!);
+      const indent = block.find(row => row.trim())?.search(/\S/) ?? 0;
+      const description = block.map(row => row.slice(indent)).join('\n').trim();
+      value = value.startsWith('>')
+        ? description.replace(/\n+/g, breaks => breaks.length === 1 ? ' ' : breaks.slice(1))
+        : description;
+    } else if (/^(['"]).*\1$/.test(value)) value = value.slice(1, -1).replace(/\\(['"])/g, '$1').trim();
     if (value) fields[key] = value;
   }
   return { ...fields, content: text.slice(end.index + end[0].length).trim() };

@@ -23,6 +23,10 @@ function addAgent(db: DatabaseSync, id: string, handle: string) {
 function retainedRows(db: DatabaseSync, tables: string[]) {
   return tables.map(table => {
     const rows = db.prepare('SELECT rowid, * FROM ' + table + ' ORDER BY rowid').all();
+    for (const row of rows) {
+      if (table === 'agents' && !('context_usage_json' in row)) Object.assign(row, { context_usage_json: null, prompt_state_json: null });
+      if (table === 'agent_runs' && !('usage_json' in row)) row.usage_json = null;
+    }
     if (table === 'agents') {
       for (const row of rows) {
         delete row.external_token_hash;
@@ -47,7 +51,7 @@ it.each([1, 2])('upgrades an existing pre-Worktree v%i database without losing a
       .toEqual({ id: 'legacy', handle: '工作助手', worktree_enabled: 0,
         worktree_path: null, worktree_branch: null, worktree_base_ref: null });
     expect(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all())
-      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(version => ({ version })));
+      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(version => ({ version })));
     expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='queued_runs'").get()).toBeDefined();
     expect(() => db.exec('UPDATE agents SET worktree_enabled=2')).toThrow(/CHECK/);
     db.exec("UPDATE agents SET worktree_enabled=1, worktree_branch='preserved'");
@@ -103,7 +107,7 @@ it('upgrades populated v2 agents without detaching children, losing worktrees or
     expect(snapshot()).toMatchObject(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
-    expect(db.prepare('SELECT max(version) AS version FROM schema_migrations').get()).toEqual({ version: 14 });
+    expect(db.prepare('SELECT max(version) AS version FROM schema_migrations').get()).toEqual({ version: 15 });
     db.exec("UPDATE agents SET display_name='renamed' WHERE id='a'; UPDATE comments SET body='edited'");
     expect(db.prepare('SELECT agent_name, body FROM search_index ORDER BY entity_type').all()).toEqual([
       { agent_name: 'renamed @dev', body: 'edited' }, { agent_name: 'renamed @dev', body: 'status' },
@@ -191,14 +195,32 @@ describe('database migrations', () => {
   afterEach(() => db.close());
   const version = () => db.prepare('SELECT max(version) AS version FROM schema_migrations').get()?.version;
 
-  it('creates a fresh v14 database with foreign keys enabled and valid', () => {
+  it('creates a fresh v15 database with foreign keys enabled and valid', () => {
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('inbox_events','agents_by_token')").all())
       .toEqual([]);
+  });
+
+  it('adds v15 context state to a populated v14 database without rewriting existing rows', () => {
+    populateV6(db);
+    runMigrations(db, 14);
+    const before = retainedRows(db, retainedTables);
+    runMigrations(db);
+    expect(version()).toBe(15);
+    expect(retainedRows(db, retainedTables)).toEqual(before);
+    expect(db.prepare("PRAGMA index_info('background_updates_pending')").all().map(row => row.name))
+      .toEqual(['agent_id', 'synced_at', 'created_at']);
+    addAgent(db, 'extra', 'extra');
+    const insert = db.prepare("INSERT INTO background_updates(id,agent_id,source,summary,created_at) VALUES ('u','extra',?,'output','t')");
+    expect(() => insert.run('other')).toThrow(/CHECK/);
+    insert.run('cron');
+    db.exec("DELETE FROM agents WHERE id='extra'");
+    expect(db.prepare('SELECT * FROM background_updates').all()).toEqual([]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
   it('upgrades v13 without changing saved permissions, rowids, references, indexes or triggers', () => {
@@ -227,7 +249,7 @@ describe('database migrations', () => {
     expect(() => insert('full_access')).toThrow(/CHECK/);
 
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(snapshot()).toEqual(before);
     expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -297,7 +319,7 @@ describe('database migrations', () => {
     });
     const before = snapshot();
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(snapshot()).toEqual(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(new AgentService(db, new SseHub()).get('b').autonomous.enabled).toBe(false);
@@ -344,7 +366,7 @@ describe('database migrations', () => {
     db.exec("INSERT INTO todos(id,text) VALUES ('t','备份')");
     expect(version()).toBe(11);
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(db.prepare('SELECT * FROM todos').all()).toEqual([{ id: 't', text: '备份', done: 0 }]);
     expect(db.prepare('SELECT * FROM skills').all()).toEqual([]);
     const bindings = () => db.prepare('SELECT * FROM agent_skills').all();
@@ -436,7 +458,7 @@ describe('database migrations', () => {
     populateV6(db);
     db.exec('DROP TABLE inbox_events');
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
@@ -450,7 +472,7 @@ describe('database migrations', () => {
     const originalIndexes = indexes();
     const originalTriggers = triggers();
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(rows()).toEqual(before);
     expect(indexes()).toEqual(originalIndexes);
     expect(triggers()).toEqual(originalTriggers);
@@ -513,7 +535,7 @@ describe('database migrations', () => {
       workspace_path,session_ref,created_at,updated_at) VALUES (?1,?1,'Pi','π','work','pi_rpc',?2,'file','t','t')`);
     expect(() => insert.run({ 1: 'pi', 2: '/repo' })).toThrow(/CHECK/);
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(rows()).toEqual(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
@@ -549,7 +571,7 @@ describe('database migrations', () => {
     const snapshot = () => retainedRows(db, tables);
     const before = snapshot();
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(snapshot()).toMatchObject(before);
     expect(db.prepare('SELECT is_hidden FROM comments').get()).toEqual({ is_hidden: 0 });
     const tags = () => db.prepare('SELECT tag, source_type FROM post_tags ORDER BY tag').all();
@@ -578,7 +600,7 @@ describe('database migrations', () => {
     expect(() => db.exec("UPDATE attachments SET owner_type='turn'")).toThrow(/CHECK/);
     expect(() => db.exec('UPDATE approval_requests SET post_id=NULL')).toThrow(/NOT NULL/);
     runMigrations(db);
-    expect(version()).toBe(14);
+    expect(version()).toBe(15);
     expect(rows()).toMatchObject(before.rows);
     expect(keys()).toEqual(before.keys);
     expect(indexes()).toEqual(expect.arrayContaining(before.indexes));
@@ -613,7 +635,7 @@ describe('database migrations', () => {
   });
 });
 
-it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE']] as const)(
+it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE'], [14, 'WAL']] as const)(
   'verifies a v%i %s snapshot without changing source files or sidecars', (from, mode) => {
     const dir = mkdtempSync(join(tmpdir(), 'z-test-snapshot-'));
     const path = join(dir, 'fixture.sqlite');
@@ -621,7 +643,7 @@ it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE']] as const)(
     try {
       db.exec(`PRAGMA journal_mode=${mode}; PRAGMA wal_autocheckpoint=0`);
       populateV6(db);
-      if (from === 13) runMigrations(db, 13);
+      if (from >= 13) runMigrations(db, from);
       const files = () => ['', '-wal', '-shm'].map(suffix => existsSync(path + suffix) ? readFileSync(path + suffix) : null);
       const before = files();
       expect(before.filter(Boolean)).toHaveLength(mode === 'WAL' ? 3 : 1);
@@ -629,7 +651,7 @@ it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE']] as const)(
         { encoding: 'utf8' });
       expect(isDeepStrictEqual(files(), before)).toBe(true);
       const result = JSON.parse(output);
-      expect(result).toMatchObject({ from, to: 14, integrity: 'ok', foreignKeyViolations: 0, rerun: 'unchanged',
+      expect(result).toMatchObject({ from, to: 15, integrity: 'ok', foreignKeyViolations: 0, rerun: 'unchanged',
         before: { codex_cli: 1, agents: 2, agent_runs: 2 }, after: { codex_cli: 1, agents: 2, agent_runs: 2 } });
       expect(result.sourceSha256.before).toEqual(result.sourceSha256.after);
     } finally {

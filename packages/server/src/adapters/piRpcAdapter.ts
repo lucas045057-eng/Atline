@@ -1,7 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import type { PermissionMode } from '@z/shared';
@@ -10,6 +7,8 @@ import { cliEnvironment, killTree, resolveCommand, type CliOptions } from '../ut
 import { resolveWslCommand, stripWslNotice, toWslPath, wslSpawnArgs } from '../utils/wsl.js';
 import type { IsolatedRunRequest, IsolatedRunResult, AdapterRunContext, AdapterRunResult, AgentAdapter } from './agentAdapter.js';
 import { cliInput, readEvent } from './cliInput.js';
+import { CliTempFiles } from './cliTempFiles.js';
+import { measurement } from './usage.js';
 
 function piArgs(mode: PermissionMode) {
   const { args } = resolveManifestLaunch('pi');
@@ -25,11 +24,11 @@ const assistant = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })).default([]),
 });
 
-type RpcContext = Pick<AdapterRunContext, 'signal' | 'onLog' | 'onStep'> & { wslDistro?: string } & (
+type RpcContext = Pick<AdapterRunContext, 'signal' | 'onLog' | 'onStep' | 'onUsage'> & { wslDistro?: string } & (
   { isolated: true } | { isolated: false; onSessionRef?: AdapterRunContext['onSessionRef'] }
 );
 
-async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, message: string) {
+async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, message: string, redact = (s: string) => s) {
   const { signal, onLog, onStep } = ctx;
   let exited = false;
   let drain: NodeJS.Timeout | undefined;
@@ -53,6 +52,8 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, me
   let stderr = '';
   let failure: Error | undefined;
   let stopping: Promise<void> | undefined;
+  let usage: AdapterRunResult['usage'];
+  let stats: NodeJS.Timeout | undefined;
   let settled = false;
   let grace: NodeJS.Timeout | undefined;
   let safeguard: NodeJS.Timeout | undefined;
@@ -69,9 +70,28 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, me
     child.stdin.end();
     safeguard = setTimeout(stop, 1500);
   };
+  const requestStats = () => {
+    if (ctx.isolated) return finish();
+    if (stats || settled || stopping) return;
+    stats = setTimeout(finish, 3000);
+    send({ type: 'get_session_stats' });
+  };
   const handshake = setTimeout(() => fail(new Error('Pi 获取会话状态超时')), 15_000);
   const receive = (event: Record<string, unknown>) => {
     if (stopping) return;
+    if (event.type === 'response' && event.command === 'get_session_stats' && stats && !settled) {
+      const data = z.object({ contextUsage: z.object({ tokens: z.int().nonnegative().nullable(),
+        contextWindow: z.int().positive().nullish(), percent: z.number().min(0).max(100).nullish(),
+      }) }).safeParse(event.data).data?.contextUsage;
+      if (event.success !== false && data && (data.tokens !== null || data.contextWindow)) {
+        const update = measurement(data.tokens, data.contextWindow ?? null, 'provider_reported', {},
+          data.tokens === null ? null : data.percent);
+        if (data.tokens === null) update.context.pendingAfterCompaction = true;
+        usage = update.usage;
+        ctx.onUsage?.(update);
+      }
+      return finish();
+    }
     if (event.type === 'response' && event.success === false) {
       throw new Error('Pi 请求失败：' + String(event.error || '未知错误'));
     }
@@ -132,11 +152,11 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, me
       case 'agent_end':
         // Older Pi versions have no settled event. A retry may take much longer than this grace period.
         clearTimeout(grace);
-        grace = event.willRetry ? undefined : setTimeout(finish, 500);
+        grace = event.willRetry ? undefined : setTimeout(requestStats, 500);
         break;
       case 'agent_settled':
         if (event.aborted) throw new Error('Pi 已取消本次操作');
-        finish();
+        requestStats();
         break;
     }
   };
@@ -150,7 +170,7 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, me
     try {
       const lines = (pending + chunk).split('\n');
       pending = lines.pop()!;
-      for (const line of lines) receive(readEvent(line, onLog));
+      for (const line of lines) receive(readEvent(redact(line), onLog));
     } catch (error) {
       fail(error instanceof Error ? error : new Error(String(error)));
     }
@@ -158,7 +178,7 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, me
   const diagnostics = createInterface({ input: child.stderr, crlfDelay: Infinity });
   diagnostics.on('error', fail);
   diagnostics.on('line', (line: string) => {
-    const text = ctx.wslDistro ? stripWslNotice(line) : line;
+    const text = redact(ctx.wslDistro ? stripWslNotice(line) : line);
     if (!text) return;
     stderr = (stderr + text + '\n').slice(-2048);
     try { onLog(text + '\n'); }
@@ -173,14 +193,15 @@ async function runRpc(child: ChildProcessWithoutNullStreams, ctx: RpcContext, me
     signal.throwIfAborted();
     if (failure) throw failure;
     if (assistantError) throw new Error(assistantError);
-    if ((!settled && !grace) || (code !== 0 && !stopping)) {
+    if ((!settled && !grace && !stats) || (code !== 0 && !stopping)) {
       throw new Error(stderr.trim() || 'Pi 进程意外退出 (' + code + ')');
     }
-    return { replyText, sessionRef };
+    return { replyText, sessionRef, usage };
   } finally {
     signal.removeEventListener('abort', abort);
     clearTimeout(handshake);
     clearTimeout(grace);
+    clearTimeout(stats);
     clearTimeout(safeguard);
     clearTimeout(drain);
   }
@@ -220,26 +241,27 @@ export class PiRpcAdapter implements AgentAdapter {
     const { agent, signal } = ctx;
     signal.throwIfAborted();
     const { model, reasoningEffort, wslDistro } = agent.adapterConfig;
-    const { cwd, stdin } = cliInput({ ...ctx, mcp: undefined, agent: { ...agent, systemPrompt: '' } });
+    const { cwd, stdin, appendSystemPrompt } = cliInput({ ...ctx, mcp: undefined }, 'pi_rpc');
     const args = piArgs(ctx.permissionMode);
     if (model) args.push('--model', model);
     if (reasoningEffort) {
       args.push('--thinking', ['low', 'medium', 'high'].includes(reasoningEffort) ? reasoningEffort : 'xhigh');
     }
-    if (agent.sessionRef) args.push('--session', wslDistro ? toWslPath(agent.sessionRef) : agent.sessionRef);
+    if (ctx.ephemeralSession) args.push('--no-session');
+    else if (agent.sessionRef) args.push('--session', wslDistro ? toWslPath(agent.sessionRef) : agent.sessionRef);
     if (ctx.permissionMode === 'safe_approval') args.push('--tools', 'read,grep,find,ls', '--no-mcp');
-    let dir: string | undefined;
+    const files = new CliTempFiles(this.options.tempDir);
     try {
-      if (agent.systemPrompt.trim()) {
-        dir = await mkdtemp(join(this.options.tempDir ?? tmpdir(), 'z-pi-'));
-        const path = join(dir, 'system.md');
-        await writeFile(path, agent.systemPrompt, { mode: 0o600, flag: 'wx' });
+      if (appendSystemPrompt.trim()) {
+        const path = await files.write('system.md', appendSystemPrompt);
         args.push('--append-system-prompt', wslDistro ? toWslPath(path) : path);
       }
       const child = await this.launch(cwd, signal, args, wslDistro);
-      return await runRpc(child, { ...ctx, wslDistro, isolated: false }, stdin);
+      return await runRpc(child, ctx.ephemeralSession ? { ...ctx, wslDistro, isolated: true } : { ...ctx, wslDistro, isolated: false }, stdin, files.redact);
+    } catch (error) {
+      throw files.redactError(error);
     } finally {
-      if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      await files.close();
     }
   }
 }

@@ -123,6 +123,29 @@ it('supplies the original post, relay comment and resolved attachments, persisti
   expect(agents.runs(a)).toHaveLength(0);
 });
 
+it('includes the replied-to agent comment and its attachment alongside the original post in a nested reply', async () => {
+  let observed: AdapterRunContext | undefined;
+  const { feed, orchestrator, a } = await setup(async ctx => {
+    observed = ctx;
+    return { replyText: 'ok' };
+  });
+  server.db.prepare(`INSERT INTO attachments
+    (id, owner_type, original_name, stored_rel_path, mime_type, size_bytes, created_at)
+    VALUES ('parent-file', 'post', 'layout.txt', '2026-12/layout.txt', 'text/plain', 1, ?)`).run(new Date().toISOString());
+  const post = feed.createAgentPost(a, { body: 'Homepage redesign' });
+  const parent = feed.createAgentComment(a, post.id, { body: 'Use the blue layout', attachmentIds: ['parent-file'] });
+  const reply = feed.createHumanComment(post.id, { body: 'Please explain why', parentCommentId: parent.id });
+  await orchestrator.waitForIdle();
+
+  expect(observed?.run.triggerCommentId).toBe(reply.id);
+  expect(observed!.prompt).toContain(post.body);
+  expect(observed!.prompt).toContain(reply.body);
+  expect(observed!.prompt).toContain(parent.body);
+  expect(observed!.attachments).toMatchObject([{
+    id: 'parent-file', localSourcePath: expect.stringContaining(join('uploads', '2026-12', 'layout.txt')),
+  }]);
+});
+
 it('stops queued and active work independently and clears all remaining work on agent stop', async () => {
   const { feed, agents, orchestrator, a } = await setup(async ctx => {
     await hold(ctx);

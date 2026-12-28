@@ -237,7 +237,9 @@ it('only sends public interests and readable bilingual sources to discovery and 
     checkPrivacy([post.body, post.evidence, runs, memory, last, events.filter(event => event.type !== 'post.created')]);
     expect(JSON.stringify([post, events, last])).not.toContain('demo-key');
     expect(run).toHaveBeenCalledOnce();
-    expect({ agent: agents.get(id), turns: agents.turns(id), runs: agents.runs(id) }).toEqual(previous);
+    expect({ agent: agents.get(id), turns: agents.turns(id), runs: agents.runs(id) }).toEqual({
+      ...previous, agent: { ...previous.agent, pendingBackgroundCount: 1 },
+    });
   } finally {
     rmSync(workspacePath, { recursive: true, force: true });
   }
@@ -276,7 +278,14 @@ it.each(['trust_workspace', 'full_access'] as const)(
     db.prepare("UPDATE agent_runs SET status='succeeded' WHERE id=?").run(run.id);
     db.prepare('UPDATE posts SET is_archived=1 WHERE id=?').run(post.id);
     recordTurn(db, current, 'assistant', 'archived-work', run.id);
-    const before = { agent: agents.get(id), turns: agents.turns(id), runs: agents.runs(id) };
+    const dm = insertQueuedRun(db, { agentId: id, triggerType: 'direct_message', promptText: 'private' });
+    db.prepare("UPDATE agent_runs SET status='succeeded' WHERE id=?").run(dm.id);
+    recordTurn(db, current, 'assistant', 'secret-reply', dm.id);
+    recordTurn(db, current, 'user', 'secret-message', null, [], { directMessage: true });
+    const snapshot = () => ({
+      agent: db.prepare('SELECT * FROM agents WHERE id=?').get(id), turns: agents.turns(id), runs: agents.runs(id),
+    });
+    const before = snapshot();
 
     const published = await runOnce(server, id);
     expect(published).toMatchObject({ status: 'published', mode: 'explore', sourceUrl: enUrl, sourceTitle: title });
@@ -285,7 +294,7 @@ it.each(['trust_workspace', 'full_access'] as const)(
     for (const marker of ['system-context', 'rollover-context', 'latest-summary', 'work-turn-2', 'work-turn-5', 'sourceUrl']) {
       expect(request.prompt).toContain(marker);
     }
-    expect(JSON.stringify(request)).not.toMatch(/session-private|work-turn-1|old-segment|other-agent|archived-work|system-tail|latest-tail|turn-tail/);
+    expect(JSON.stringify(request)).not.toMatch(/session-private|work-turn-1|old-segment|other-agent|archived-work|secret-reply|secret-message|system-tail|latest-tail|turn-tail/);
     expect(JSON.stringify(discover.mock.calls)).not.toMatch(/work-turn|system-context|latest-summary|rollover-context/);
     expect(feed.getPost(published.postId!)).toMatchObject({
       source: 'autonomous', body: explore.body, needsAttention: false, evidence: { links: [{ url: enUrl, title }] },
@@ -298,10 +307,26 @@ it.each(['trust_workspace', 'full_access'] as const)(
     expect(notifications.list('all')).toMatchObject({ unreadCount: 0, items: [] });
     expect(feed.getAttentionCount()).toBe(0);
     expect(agents.activeRuns()).toEqual([]);
-    expect({ agent: agents.get(id), turns: agents.turns(id), runs: agents.runs(id) }).toEqual(before);
+    expect(agents.get(id).pendingBackgroundCount).toBe(2);
+    expect(snapshot()).toEqual(before);
     expect(readdirSync(workspacePath)).toEqual(['keep.txt']);
   },
 );
+
+it('feeds autonomous output to the next main turn only', async () => {
+  const inputs: string[][] = [];
+  const server = await setup({ adapters: adapter(async () => thought(), async ctx => {
+    inputs.push(ctx.backgroundUpdates ?? []);
+    return { replyText: 'ok' };
+  }) });
+  const { id } = addAgent(server);
+  expect((await runOnce(server, id)).status).toBe('published');
+  for (const body of ['first', 'second']) {
+    server.services.chat.send(id, { body });
+    await server.services.orchestrator.waitForIdle();
+  }
+  expect(inputs).toEqual([[expect.stringContaining('每天路过同一棵树')], []]);
+});
 
 it('resolves a relative workspace once for both the CLI working directory and its directory flag', async () => {
   const isolated = vi.fn(async (_request: IsolatedRunRequest) => silent());

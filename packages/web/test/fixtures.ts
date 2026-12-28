@@ -20,6 +20,7 @@ export function agent(overrides: Partial<Agent> = {}): Agent {
     lifecycleStatus: 'active', runtimeStatus: 'idle', workspacePath: 'E:/garden', sessionRef: null,
     worktreeEnabled: false, worktreePath: null, worktreeBranch: null, worktreeBaseRef: null,
     autonomous: defaultAutonomousAgentConfig(), segmentIndex: 1, rolloverSummary: '', systemPrompt: '', skillIds: [],
+    contextUsage: null, segmentTurnCount: 0, pendingBackgroundCount: 0,
     cronEnabled: false, cronCatchUpEnabled: true, cronExpr: null, cronPrompt: null,
     lastScheduledSlot: null, createdAt: now, updatedAt: now, ...overrides,
   };

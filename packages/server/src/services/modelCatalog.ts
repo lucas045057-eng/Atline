@@ -48,27 +48,39 @@ function codexModels(cache: unknown): ModelOption[] | undefined {
   return models.length ? models : undefined;
 }
 
-function codexDefaults(toml: string): Pick<ModelCatalog, 'defaultModel' | 'defaultEffort' | 'defaultServiceTier'> {
-  const values: Record<string, string> = {};
+function tomlString(token: string): string | undefined {
+  if (token.startsWith("'")) return token.slice(1, -1);
+  if (!token.startsWith('"')) return token;
+  try { return JSON.parse(token); }
+  catch { return undefined; }
+}
+
+export function* tomlLines(toml: string) {
   let multiline: string | undefined;
   for (const line of toml.split(/\r?\n/)) {
     if (multiline) {
       if (line.includes(multiline)) multiline = undefined;
       continue;
     }
-    const opening = line.match(/^\s*[^#=]+=\s*("""|''')/);
+    const opening = line.match(/^(?:[^#'"]|"(?:[^"\\]|\\.)*"|'[^']*')*?("""|''')/);
     if (opening) {
       const quote = opening[1]!;
       if (!line.slice(opening[0].length).includes(quote)) multiline = quote;
       continue;
     }
+    yield line;
+  }
+}
+
+function codexDefaults(toml: string): Pick<ModelCatalog, 'defaultModel' | 'defaultEffort' | 'defaultServiceTier'> {
+  const values: Record<string, string> = {};
+  for (const line of tomlLines(toml)) {
     // After the first table header every assignment belongs to a TOML table.
     if (/^\s*\[/.test(line)) break;
     const match = line.match(/^\s*(model|model_reasoning_effort|service_tier)\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$/);
     if (!match) continue;
-    const quoted = match[2]!;
-    try { values[match[1]!] = quoted.startsWith("'") ? quoted.slice(1, -1) : JSON.parse(quoted); }
-    catch {}
+    const value = tomlString(match[2]!);
+    if (value !== undefined) values[match[1]!] = value;
   }
   return {
     defaultModel: ModelNameSchema.safeParse(values.model).data,
@@ -81,21 +93,35 @@ const simpleModels = (ids: string[]) => [...new Set(ids)].map(id => ({ id, name:
 type CatalogData = Omit<ModelCatalog, 'adapterType' | 'providerId' | 'wslDistro'>;
 
 function kimiModels(toml: string): CatalogData {
-  const ids = new Set<string>();
+  const models = new Map<string, ModelOption>();
   let defaultModel: string | undefined;
-  // Keep only model identifiers. Provider entries in the same TOML can contain credentials.
-  for (const line of toml.split(/\r?\n/)) {
-    const table = /^\s*\[models\.(?:"([^"]+)"|'([^']+)'|([\w.-]+))\]\s*(?:#.*)?$/.exec(line);
-    const field = /^\s*(default_model|model)\s*=\s*["']([^"']+)["']\s*(?:#.*)?$/.exec(line);
-    const id = ModelNameSchema.safeParse(field?.[2] ?? table?.[1] ?? table?.[2] ?? table?.[3]).data;
-    if (!id) continue;
-    if (field?.[1] === 'default_model') defaultModel = id;
-    ids.add(id);
+  let section: string | null | false = null;
+
+  function addModel(token: string | undefined) {
+    if (!token) return;
+    const id = ModelNameSchema.safeParse(tomlString(token)).data;
+    if (id && !models.has(id)) models.set(id, { id, name: id });
+    return id;
   }
-  return {
-    defaultModel, source: ids.size ? 'local_cache' : 'builtin',
-    models: simpleModels([...ids, 'kimi-for-coding', 'kimi-k2.5']),
-  };
+
+  for (const line of tomlLines(toml)) {
+    if (/^\s*\[/.test(line)) {
+      const alias = /^\s*\[\s*models\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*'|[\w-]+)\s*\]\s*(?:#.*)?$/.exec(line)?.[1];
+      section = addModel(alias) ?? false;
+      continue;
+    }
+    if (section === false) continue;
+    const field = /^\s*(default_model|display_name)\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$/.exec(line);
+    if (!field) continue;
+    if (section === null && field[1] === 'default_model') {
+      defaultModel = addModel(field[2]);
+    } else if (section && field[1] === 'display_name') {
+      const name = tomlString(field[2]!)?.trim();
+      if (name && !/[\r\n]/.test(name)) models.get(section)!.name = name;
+    }
+  }
+  if (!models.size) return { source: 'builtin', models: simpleModels(['kimi-for-coding', 'kimi-k2.5']) };
+  return { defaultModel, source: 'local_cache', models: [...models.values()] };
 }
 
 export async function localModels(provider: ProviderId, read: (path: string) => Promise<string>): Promise<CatalogData> {

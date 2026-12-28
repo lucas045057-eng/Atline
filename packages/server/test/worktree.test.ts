@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgentSchema, WorktreeStatusSchema } from '@z/shared';
 import { ClaudeCodeAdapter } from '../src/adapters/claudeCodeAdapter.js';
 import { CodexCliAdapter } from '../src/adapters/codexCliAdapter.js';
 import { createApp } from '../src/server.js';
+import * as evidence from '../src/utils/gitEvidence.js';
 
 let server: Awaited<ReturnType<typeof createApp>>;
 let dir: string, repo: string, dataDir: string;
@@ -94,6 +95,42 @@ async function inspect(id: string) {
   expect(res.statusCode, res.body).toBe(200);
   return WorktreeStatusSchema.parse(res.json());
 }
+
+it('reads project skill metadata in the execution subdirectory without collecting Git status or patches', async () => {
+  const agent = await provision();
+  const dir = join(agent.worktreePath!, 'src', '.codex', 'skills', 'project');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'SKILL.md'), '---\nname: project\n---\nPRIVATE BODY');
+  const calls = vi.spyOn(evidence, 'runGit');
+  try {
+    const res = await server.app.inject(path(agent.id) + '/native-skills');
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().skills).toEqual([{ name: 'project', command: 'project', source: 'project', description: '' }]);
+    expect(calls.mock.calls.map(([, args]) => args[0])).not.toContain('diff');
+    expect(calls.mock.calls.map(([, args]) => args[0])).not.toContain('status');
+  } finally {
+    calls.mockRestore();
+  }
+});
+
+it('keeps the native skill menu available from the worktree root when the original repository moves', async () => {
+  const agent = await provision();
+  for (const [root, name] of [[dataDir, 'user'], [agent.worktreePath!, 'project']] as const) {
+    const folder = join(root, '.codex', 'skills', name);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, 'SKILL.md'), '---\nname: ' + name + '\n---\nPRIVATE BODY');
+  }
+  await rename(repo, join(dir, 'moved'));
+  expect((await server.app.inject(path(agent.id) + '/worktree')).statusCode).toBe(409);
+  const url = path(agent.id) + '/native-skills';
+  const res = await server.app.inject(url);
+  expect(res.statusCode, res.body).toBe(200);
+  expect(res.json().skills).toMatchObject([
+    { command: 'project', source: 'project' }, { command: 'user', source: 'user' },
+  ]);
+  expect((await server.app.inject(url + '?refresh=invalid')).statusCode).toBe(400);
+  expect((await server.app.inject(path('missing') + '/native-skills')).statusCode).toBe(404);
+});
 
 it('isolates concurrent Claude and Codex edits to the same file and attributes both diffs', async () => {
   const { feed, agents, sse, orchestrator } = server.services;

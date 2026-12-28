@@ -19,7 +19,7 @@ export default function Moments({ state, activeRunsByPost, onEvent }: Props) {
     return { ...item, activeRuns: activeRuns ?? [] };
   }), [state.posts, activeRunsByPost]);
 
-  return posts.map(item => <Moment key={item.id} post={item} agents={state.agents} skills={state.skills}
+  return posts.map(item => <Moment key={item.id} post={item} agents={state.agents} lists={state.lists} skills={state.skills}
     expandComments={state.view.postId === item.id}
     human={state.settings.humanProfile} runLogs={item.activeRuns.length ? state.runLogs : noLogs} onEvent={onEvent} />);
 }

@@ -122,6 +122,16 @@ export const UpdateAgentInputSchema = inputFields.extend({
   .refine(input => !input.worktreeEnabled || !input.sessionRef, sessionIssue);
 export type UpdateAgentInput = z.infer<typeof UpdateAgentInputSchema>;
 
+export const ContextUsageSourceSchema = z.enum(['provider_reported', 'last_model_request', 'turn_total', 'unknown']);
+export type ContextUsageSource = z.infer<typeof ContextUsageSourceSchema>;
+export const ContextUsageSchema = z.strictObject({
+  usedTokens: z.int().nonnegative().nullish(), windowTokens: z.int().nonnegative().nullish(),
+  percent: z.number().min(0).max(100).nullish(), source: ContextUsageSourceSchema,
+  measuredAt: z.iso.datetime({ offset: true }), model: z.string().min(1).optional(),
+  segmentIndex: z.int().positive(), pendingAfterCompaction: z.boolean().optional(),
+});
+export type ContextUsage = z.infer<typeof ContextUsageSchema>;
+
 export const AgentSchema = z.object({
   ...editable,
   autonomous: AutonomousAgentConfigSchema.default(defaultAutonomousAgentConfig),
@@ -134,6 +144,9 @@ export const AgentSchema = z.object({
   id: z.string().min(1),
   lifecycleStatus: LifecycleStatusSchema,
   runtimeStatus: RuntimeStatusSchema,
+  contextUsage: ContextUsageSchema.nullable().default(null),
+  segmentTurnCount: z.int().nonnegative().default(0),
+  pendingBackgroundCount: z.int().nonnegative().default(0),
   segmentIndex: z.int().positive(),
   rolloverSummary: z.string(),
   adapterConfig: PublicAdapterConfigSchema,

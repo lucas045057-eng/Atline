@@ -4,6 +4,7 @@ import { type CliOptions, runCli } from '../utils/cliProcess.js';
 import { toWslPath } from '../utils/wsl.js';
 import type { IsolatedRunRequest, IsolatedRunResult, AgentAdapter, AdapterRunContext, AdapterRunResult } from './agentAdapter.js';
 import { cliInput, readEvent } from './cliInput.js';
+import { measurement } from './usage.js';
 
 const sandbox: Record<PermissionMode, string> = {
   safe_approval: 'read-only',
@@ -48,7 +49,7 @@ export class CodexCliAdapter implements AgentAdapter {
   }
 
   async run(ctx: AdapterRunContext): Promise<AdapterRunResult> {
-    const input = cliInput(ctx);
+    const input = cliInput(ctx, 'codex_cli');
     // Codex 0.172: keep configuration and workspace flags on the exec parent.
     const args = ['exec'];
     const { model, reasoningEffort, serviceTier } = ctx.agent.adapterConfig;
@@ -60,7 +61,9 @@ export class CodexCliAdapter implements AgentAdapter {
         '-c', 'mcp_servers.z.bearer_token_env_var="Z_MCP_TOKEN"');
     }
     args.push('-s', sandbox[ctx.permissionMode], '-C', input.wslDistro ? toWslPath(input.cwd) : input.cwd);
-    let sessionRef = ctx.agent.sessionRef;
+    let usage: AdapterRunResult['usage'];
+    let sessionRef = ctx.ephemeralSession ? null : ctx.agent.sessionRef;
+    if (ctx.ephemeralSession) args.push('--ephemeral');
     if (sessionRef) args.push('resume', sessionRef);
     args.push('--json', '--skip-git-repo-check');
     for (const file of ctx.attachments) {
@@ -76,7 +79,18 @@ export class CodexCliAdapter implements AgentAdapter {
     let errorMessage = '';
     const onLine = (line: string) => {
       const event = readEvent(line, ctx.onLog);
-      if (event.type === 'thread.started' && typeof event.thread_id === 'string' && event.thread_id) {
+      if (event.type === 'turn.completed') {
+        const tokens = z.object({ input_tokens: z.int().nonnegative(), cached_input_tokens: z.int().nonnegative().optional(),
+          output_tokens: z.int().nonnegative() }).safeParse(event.usage).data;
+        if (tokens) {
+          const update = measurement(null, null, 'turn_total', { inputTokens: tokens.input_tokens,
+            cachedInputTokens: tokens.cached_input_tokens, outputTokens: tokens.output_tokens,
+            totalTokens: tokens.input_tokens + tokens.output_tokens, model });
+          usage = update.usage;
+          ctx.onUsage?.(update);
+        }
+      }
+      if (!ctx.ephemeralSession && event.type === 'thread.started' && typeof event.thread_id === 'string' && event.thread_id) {
         sessionRef = event.thread_id;
         ctx.onSessionRef?.(sessionRef);
       }
@@ -114,6 +128,6 @@ export class CodexCliAdapter implements AgentAdapter {
       }
       throw error;
     }
-    return { replyText, sessionRef };
+    return { replyText, sessionRef, usage };
   }
 }

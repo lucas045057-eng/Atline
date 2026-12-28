@@ -202,10 +202,13 @@ export class FeedService {
       const original = this.db.prepare('SELECT author_agent_id, needs_attention FROM posts WHERE id = ?').get(postId);
       if (!original) throw new HttpError(404, '动态不存在');
       const parent = input.parentCommentId ?? null;
-      if (parent && !this.db.prepare('SELECT 1 FROM comments WHERE id = ? AND post_id = ?').get(parent, postId)) {
-        throw new HttpError(400, '父评论不存在或不属于当前动态');
-      }
-      const recipients = author ? null : this.recipients(input.body, original.author_agent_id as string | null);
+      const parentRow = parent
+        ? this.db.prepare('SELECT author_agent_id FROM comments WHERE id = ? AND post_id = ?').get(parent, postId)
+        : undefined;
+      if (parent && !parentRow) throw new HttpError(400, '父评论不存在或不属于当前动态');
+      const fallbackAuthorId = (parentRow?.author_agent_id as string | null | undefined)
+        ?? (original.author_agent_id as string | null);
+      const recipients = author ? null : this.recipients(input.body, fallbackAuthorId);
       const now = new Date().toISOString();
       const id = randomUUID();
       this.db.prepare(`INSERT INTO comments

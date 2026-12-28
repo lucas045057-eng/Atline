@@ -13,7 +13,7 @@ const seen: AdapterRunContext[] = [];
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'z-skills-'));
   server = await createApp({
-    dbPath: ':memory:', dataDir: dir, deferStart: true,
+    dbPath: ':memory:', dataDir: dir, cliHome: dir, deferStart: true,
     adapters: { codex_cli: { run: async ctx => {
       seen.push(ctx);
       return { replyText: '收到' };
@@ -111,9 +111,9 @@ it('rereads linked skills, fails before launching on missing sources and can swi
   expect(skill).toMatchObject({ sourcePath, content: '' });
   expect(events).toHaveBeenCalledWith({ type: 'skills.updated', data: [skill] });
   const { agent } = agents.create({ displayName: 'Jun', adapterType: 'codex_cli', workspacePath: dir, skillIds: [skill.id] });
-  expect(skills.resolveForRun(agent, '')).toMatchObject([{ content: '第一版' }]);
+  expect(skills.resolveGroups(agent, '', true).equipped).toMatchObject([{ content: '第一版' }]);
   writeFileSync(sourcePath, '---\nname: 标题\n---\n第二版');
-  expect(skills.resolveForRun(agent, '')).toMatchObject([{ content: '第二版' }]);
+  expect(skills.resolveGroups(agent, '', true).equipped).toMatchObject([{ content: '第二版' }]);
   expect((await patch(skill.id, { sourcePath: null })).statusCode).toBe(400);
   unlinkSync(sourcePath);
   expect(skills.list()).toMatchObject([{ id: skill.id, sourceMissing: true }]);
@@ -127,11 +127,11 @@ it('rereads linked skills, fails before launching on missing sources and can swi
   expect((await patch(skill.id, { sourceMode: 'inline' })).statusCode).toBe(400);
   const copy = { sourceMode: 'inline', content: '本地副本' };
   expect((await patch(skill.id, copy)).json()).toMatchObject({ ...copy, sourcePath: null });
-  expect(skills.resolveForRun(agent, '')).toMatchObject([{ content: copy.content }]);
+  expect(skills.resolveGroups(agent, '', true).equipped).toMatchObject([{ content: copy.content }]);
   expect((await patch(skill.id, { sourceMode: 'linked', sourcePath })).statusCode).toBe(400);
   writeFileSync(sourcePath, '恢复');
   expect((await patch(skill.id, { sourceMode: 'linked', sourcePath })).json()).toMatchObject({ sourcePath, content: '' });
-  expect(skills.resolveForRun(agent, '')).toMatchObject([{ content: '恢复' }]);
+  expect(skills.resolveGroups(agent, '', true).equipped).toMatchObject([{ content: '恢复' }]);
 });
 
 it('allows paired LAN clients to manage inline skills but blocks local file inspection and linking', async () => {
@@ -199,7 +199,7 @@ it('validates ordered agent bindings atomically and preserves queued work, sessi
   for (const id of [agent.id, other.id]) expect(events).toHaveBeenCalledWith({ type: 'agent.updated', data: agents.get(id) });
 });
 
-it('injects equipped and invoked skills once per active post, comment or DM, ahead of approval instructions', async () => {
+it('injects equipped and invoked skills once per active post, comment or DM, with independent budgets', async () => {
   const { agents, feed, skills, chat, orchestrator } = server.services;
   const base = skills.create({ name: '基础', content: '---\nname: 隐藏元数据\n---\n常驻规则' });
   skills.create({ name: 'Review', content: '审查步骤' });
@@ -218,14 +218,44 @@ it('injects equipped and invoked skills once per active post, comment or DM, ahe
   for (const ctx of seen.slice(0, 3)) {
     const { stdin } = cliInput(ctx);
     expect(stdin.match(/<skill /g)).toHaveLength(2);
-    expect(stdin).toContain('<skill name="基础" slug="基础">\n常驻规则\n</skill>\n\n<skill name="Review" slug="review">\n审查步骤\n</skill>');
+    expect(stdin).toContain('<skill name="基础" slug="基础">\n常驻规则\n</skill>');
+    expect(stdin).toContain('<skill name="Review" slug="review">\n审查步骤\n</skill>');
     expect(stdin).not.toContain('隐藏元数据');
     expect(stdin.startsWith('系统指令')).toBe(true);
-    expect(stdin.indexOf('审查步骤')).toBeLessThan(stdin.indexOf('本次仅允许只读分析'));
+    expect(stdin.indexOf('审查步骤')).toBeGreaterThan(stdin.indexOf('本次仅允许只读分析'));
     expect(stdin.endsWith(ctx.prompt)).toBe(true);
   }
   expect(cliInput(seen[3]!).stdin).toContain('常驻规则');
   expect(cliInput(seen[3]!).stdin).not.toContain('审查步骤');
+});
+
+it('tracks linked skill revisions, removed slugs and system changes without repeating the prefix', async () => {
+  const { skills, agents, chat, orchestrator } = server.services;
+  const sourcePath = join(dir, 'SKILL.md');
+  writeFileSync(sourcePath, 'first-version');
+  const linked = skills.create({ name: 'guide', sourceMode: 'linked', sourcePath });
+  skills.create({ name: 'quick', content: 'one-off' });
+  const { agent } = agents.create({ displayName: 'Jun', adapterType: 'codex_cli', workspacePath: dir,
+    sessionRef: 'continuing', systemPrompt: 'stable', skillIds: [linked.id] });
+  server.db.prepare('UPDATE agents SET rollover_summary=? WHERE id=?').run('prior-summary', agent.id);
+  server.startRuntime();
+  const prompt = async (body: string) => {
+    chat.send(agent.id, { body });
+    await orchestrator.waitForIdle();
+    return cliInput(seen.at(-1)!).stdin;
+  };
+  expect(await prompt('first')).toMatch(/stable[\s\S]*prior-summary[\s\S]*first-version/);
+  expect(await prompt('/quick')).toContain('one-off');
+  expect(seen.at(-1)?.skills?.[0]?.content).toBe('first-version');
+  expect(await prompt('again')).toBe('again');
+  writeFileSync(sourcePath, 'second-version');
+  expect(await prompt('changed')).toContain('second-version');
+  agents.update(agent.id, { systemPrompt: 'new-policy' });
+  const delta = await prompt('delta');
+  expect(delta).toContain('new-policy');
+  expect(delta).not.toMatch(/second-version|prior-summary/);
+  skills.delete(linked.id);
+  expect(await prompt('remove')).toContain('已移除技能不再适用: guide');
 });
 
 it('counts truncation markers within the per-skill and total run budgets and stops at exhaustion', async () => {
@@ -237,7 +267,20 @@ it('counts truncation markers within the per-skill and total run budgets and sto
   server.startRuntime();
   await orchestrator.waitForIdle();
   const resolved = seen[0]!.skills!;
-  expect(resolved.map(skill => skill.content.length)).toEqual([24_000, 20_000, 4_000]);
-  expect(resolved.map(skill => !!skill.truncated)).toEqual([true, false, true]);
+  expect(resolved.map(skill => skill.content.length)).toEqual([24_000, 8_000]);
+  expect(resolved.map(skill => !!skill.truncated)).toEqual([true, true]);
   expect(cliInput(seen[0]!).stdin.match(/\[内容已截断\]/g)).toHaveLength(2);
+});
+
+it('deduplicates equipped and invoked skills and limits each group independently', () => {
+  const { skills, agents } = server.services;
+  const skillIds = ['base', 'other'].map(name => skills.create({ name, content: 'a'.repeat(24_000) }).id);
+  skills.create({ name: 'urgent', content: 'x'.repeat(6_000) });
+  skills.create({ name: 'extra', content: 'y'.repeat(20_000) });
+  const { agent } = agents.create({ displayName: 'Jun', adapterType: 'codex_cli', workspacePath: dir, skillIds });
+  const prompt = '/base /urgent /URGENT /extra';
+  const { equipped, invoked } = skills.resolveGroups(agent, prompt, true);
+  expect(equipped.map(skill => [skill.slug, skill.content.length])).toEqual([['base', 24_000], ['other', 8_000]]);
+  expect(invoked.map(skill => [skill.slug, skill.content.length])).toEqual([['urgent', 6_000], ['extra', 18_000]]);
+  expect(skills.resolveGroups(agent, prompt, false)).toEqual({ equipped, invoked: [] });
 });

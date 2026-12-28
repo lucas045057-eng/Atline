@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { defaultAutonomousAgentConfig } from '@z/shared';
@@ -19,8 +20,8 @@ const registry = (server: string, enabled = 1) =>
   `    ProxyEnable    REG_DWORD    0x${enabled}\r\n    ProxyServer    REG_SZ    ${server}\r\n`;
 
 it('parses enabled single and per-scheme proxy entries and tolerates missing or disabled settings', () => {
-  expect(parseWindowsProxy(registry('localhost:7897'))).toEqual({
-    HTTP_PROXY: 'http://localhost:7897', HTTPS_PROXY: 'http://localhost:7897',
+  expect(parseWindowsProxy(registry('localhost:3128'))).toEqual({
+    HTTP_PROXY: 'http://localhost:3128', HTTPS_PROXY: 'http://localhost:3128',
   });
   expect(parseWindowsProxy(registry('http=a:8080; https=https://b:8081; socks=c:8082'))).toEqual({
     HTTP_PROXY: 'http://a:8080', HTTPS_PROXY: 'https://b:8081',
@@ -69,6 +70,7 @@ function context(): AdapterRunContext {
   const now = new Date().toISOString();
   return {
     agent: {
+      contextUsage: null, segmentTurnCount: 0, pendingBackgroundCount: 0,
       id: 'agent', displayName: 'Test', handle: 'test', avatar: '🤖', bio: '', category: 'work',
       adapterType: 'claude_code', workspacePath: root, permissionMode: 'safe_approval',
       worktreeEnabled: false, worktreePath: null, worktreeBranch: null, worktreeBaseRef: null,
@@ -78,6 +80,7 @@ function context(): AdapterRunContext {
       adapterConfig: {}, skillIds: [], autonomous: defaultAutonomousAgentConfig(), createdAt: now, updatedAt: now,
     },
     run: {
+      usage: null,
       id: 'run', agentId: 'agent', triggerType: 'progress_report', status: 'running', postId: null,
       triggerCommentId: null, promptText: '', logTail: '', currentStep: '', errorMessage: null,
       permissionOverride: null, startedAt: now, finishedAt: null, createdAt: now,
@@ -103,9 +106,11 @@ function fixture(code: string): string {
     const args = process.argv.slice(2);
     const option = key => args[args.indexOf(key) + 1];
     const config = args.includes('--mcp-config') ? option('--mcp-config') : null;
+    const system = args.includes('--append-system-prompt-file') ? option('--append-system-prompt-file') : null;
     const stdin = fs.readFileSync(0, 'utf8');
     const emit = x => console.log(JSON.stringify(x));
     fs.writeFileSync(require('node:path').join(__dirname, 'capture.json'), JSON.stringify({ args, stdin, config,
+      system, systemPrompt: system && !args.includes('--exec') && fs.readFileSync(system, 'utf8'),
       mcp: config && JSON.parse(fs.readFileSync(config, 'utf8')).mcpServers.z,
       proxy: process.env.HTTPS_PROXY, token: process.env.Z_MCP_TOKEN }));
     ${code}
@@ -186,7 +191,7 @@ it.each([
     if (mode === 'plan') {
       expect(args[args.indexOf('--tools') + 1]).toBe('Read,Glob,Grep,WebSearch,WebFetch,ExitPlanMode');
     } else expect(args).not.toContain('--tools');
-    const allowed = mode === 'acceptEdits' ? ['Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch'] : [];
+    const allowed = mode === 'acceptEdits' ? ['Bash,PowerShell,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,Skill'] : [];
     if (mcp && mode !== 'bypassPermissions') {
       allowed.push('mcp__z__post_feed_update', 'mcp__z__attach_evidence', 'mcp__z__request_human_approval');
     }
@@ -200,6 +205,89 @@ it.each([
     expect(Boolean(config)).toBe(Boolean(mcp));
     if (config) expect(existsSync(config)).toBe(false);
   }
+});
+
+it('keeps the Claude skill first, appends system instructions by file and captures only init skills', async () => {
+  const ctx = context();
+  const onNativeCommands = vi.fn();
+  const executable = fixture(
+    "emit({ type: 'system', subtype: 'init', skills: ['toolkit:plan', 'explain', null, '', '/home/me/x'], slash_commands: ['clear'] });" +
+    "emit({ type: 'system', subtype: 'other', skills: ['ignored'] });"
+  );
+  await new ClaudeCodeAdapter({ executable, tempDir: root }).run({
+    ...ctx, onNativeCommands, prompt: '@claude /toolkit:plan 设计方案',
+    nativeSkill: { command: 'toolkit:plan', rest: '@claude 设计方案' },
+    postContext: '原动态：\n详情', documents: [{ name: '需求.txt', text: '文档摘录' }],
+  });
+  const { args, stdin, system, systemPrompt } = capture();
+  expect(stdin).toMatch(/^\/toolkit:plan @claude 设计方案\n\n原动态：\n详情\n\n附件：/);
+  expect(stdin.match(/\/toolkit:plan/g)).toHaveLength(1);
+  expect(stdin).toContain('文档摘录');
+  expect(stdin).not.toMatch(/系统要求|已完成第一步|先检查边界条件|只读分析/);
+  expect(args.join(' ')).not.toMatch(/系统要求|先检查边界条件|文档摘录/);
+  expect(systemPrompt).toMatch(/系统要求[\s\S]*已完成第一步[\s\S]*先检查边界条件[\s\S]*只读分析[\s\S]*request_human_approval/);
+  expect(existsSync(system)).toBe(false);
+  expect(onNativeCommands).toHaveBeenCalledExactlyOnceWith([
+    { name: 'toolkit:plan', command: 'toolkit:plan', description: '', source: 'runtime' },
+    { name: 'explain', command: 'explain', description: '', source: 'runtime' },
+  ]);
+});
+
+it('sends a bare Claude command with no extra whitespace and cleans up its system file on failure', async () => {
+  const ctx = context();
+  const executable = fixture("emit({ type: 'result', is_error: true, result: 'skill unavailable' });");
+  await expect(new ClaudeCodeAdapter({ executable, tempDir: root }).run({
+    ...ctx, attachments: [], mcp: undefined, nativeSkill: { command: 'explain', rest: '' },
+  })).rejects.toThrow('skill unavailable');
+  const { stdin, system } = capture();
+  expect(stdin).toBe('/explain');
+  expect(existsSync(system)).toBe(false);
+});
+
+it('redacts the private system file in Claude diagnostics, streamed text and errors', async () => {
+  const logs: string[] = [];
+  const executable = fixture(
+    "console.error('diagnostic: ' + system);" +
+    "emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'from ' + system }] } });" +
+    "emit({ type: 'result', is_error: true, result: 'cannot open ' + system });"
+  );
+  await expect(new ClaudeCodeAdapter({ executable, tempDir: root }).run({
+    ...context(), nativeSkill: { command: 'explain', rest: '' }, onLog: chunk => logs.push(chunk),
+  })).rejects.toThrow(/^cannot open \[redacted\]/);
+  expect(logs.join('')).toContain('diagnostic: [redacted]');
+  expect(logs.join('')).toContain('from [redacted]');
+  expect(logs.join('')).not.toContain(root);
+});
+
+it('keeps the configured directory private if Claude cannot create a prompt file', async () => {
+  const tempDir = join(root, 'missing');
+  await expect(new ClaudeCodeAdapter({ executable: fixture(''), tempDir }).run({
+    ...context(), nativeSkill: { command: 'explain', rest: '' },
+  })).rejects.toThrow('创建临时目录失败');
+});
+
+it.each([
+  ['writeFile', '写入临时文件失败'],
+  ['rm', '清理临时目录失败'],
+] as const)('keeps the system path out of %s failures', async (operation, message) => {
+  vi.spyOn(fs, operation).mockRejectedValueOnce(new Error('EACCES: ' + root));
+  await expect(new ClaudeCodeAdapter({ executable: fixture(''), tempDir: root }).run({
+    ...context(), nativeSkill: { command: 'explain', rest: '' },
+  })).rejects.toThrow(message);
+});
+
+it.each(['/review', '$review'])('sends %s to Codex exactly once using dollar syntax and preserves context', async token => {
+  const ctx = context();
+  ctx.agent.adapterType = 'codex_cli';
+  await new CodexCliAdapter({ executable: fixture('') }).run({
+    ...ctx, prompt: token + ' 检查', nativeSkill: { command: 'review', rest: '检查' },
+    postContext: '原动态：\n详情', documents: [{ name: '需求.txt', text: '文档摘录' }],
+  });
+  const { stdin } = capture();
+  expect(stdin).toMatch(/^\$review 检查\n\n/);
+  expect(stdin.match(/[$/]review/g)).toHaveLength(1);
+  expect(stdin).toMatch(/系统要求[\s\S]*已完成第一步[\s\S]*先检查边界条件[\s\S]*只读分析/);
+  expect(stdin).toMatch(/原动态：\n详情[\s\S]*图片.png[\s\S]*文档摘录/);
 });
 
 it.each([null, 'existing-thread'])('passes Codex model overrides to exec with session %s', async sessionRef => {
@@ -239,6 +327,32 @@ it('passes the selected Claude model and only supported reasoning efforts', asyn
   expect(capture().args).not.toContain('--effort');
 });
 
+it('separates the last Claude request from totals, duplicates and subagents', async () => {
+  const executable = fixture(`
+    const message = { id: 'one', content: [], usage: { input_tokens: 10, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 } };
+    emit({ type: 'assistant', message });
+    emit({ type: 'assistant', message: { ...message, usage: { input_tokens: 500 } } });
+    emit({ type: 'assistant', parent_tool_use_id: 'sub', message: { ...message, id: 'two', usage: { input_tokens: 900 } } });
+    emit({ type: 'result', result: 'ok', modelUsage: { sonnet: { contextWindow: 100 } }, usage: { input_tokens: 35, output_tokens: 4 } });
+  `);
+  const onUsage = vi.fn();
+  const result = await new ClaudeCodeAdapter({ executable, tempDir: root }).run({ ...context(), onUsage, ephemeralSession: true });
+  expect(capture().args).toContain('--no-session-persistence');
+  expect(result.usage).toMatchObject({ inputTokens: 35, outputTokens: 4, contextUsedTokens: 17 });
+  expect(onUsage).toHaveBeenLastCalledWith(expect.objectContaining({ context: expect.objectContaining({
+    source: 'last_model_request', usedTokens: 17, windowTokens: 100, percent: 17,
+  }) }));
+});
+
+it('reports Codex turn totals without counting cached input twice or estimating a window', async () => {
+  const executable = fixture("emit({type:'turn.completed',usage:{input_tokens:20,cached_input_tokens:12,output_tokens:3}})");
+  const onUsage = vi.fn();
+  const result = await new CodexCliAdapter({ executable }).run({ ...context(), onUsage, ephemeralSession: true });
+  expect(capture().args).toContain('--ephemeral');
+  expect(result.usage).toMatchObject({ source: 'turn_total', inputTokens: 20, cachedInputTokens: 12, totalTokens: 23 });
+  expect(onUsage.mock.calls[0]![0].context).toMatchObject({ usedTokens: null, windowTokens: null, percent: null });
+});
+
 it('starts Claude in plan mode, streams tools, cleans the config and resumes with the one-run override', async () => {
   const executable = fixture(`
     const session_id = option(args.includes('--resume') ? '--resume' : '--session-id');
@@ -260,9 +374,9 @@ it('starts Claude in plan mode, streams tools, cleans the config and resumes wit
   expect(result.replyText).toBe('答复');
   expect(args.join(' ')).not.toContain('unsafe');
   expect(stdin).toContain(ctx.prompt);
-  expect(stdin).toContain('系统要求');
-  expect(stdin).toContain('已完成第一步');
-  expect(stdin).toMatch(/已完成第一步[\s\S]*先检查边界条件[\s\S]*本次仅允许只读分析/);
+  expect(stdin).not.toMatch(/系统要求|已完成第一步|先检查边界条件|只读分析/);
+  expect(args[args.indexOf('--system-prompt-snapshot') + 1]).toBe('off');
+  expect(capture().systemPrompt).toMatch(/系统要求[\s\S]*已完成第一步[\s\S]*先检查边界条件[\s\S]*本次仅允许只读分析/);
   expect(stdin).toContain(ctx.attachments[0]!.localSourcePath);
   expect(args).toContain('mcp__z__request_human_approval');
   expect(mcp).toEqual({ type: 'http', url: ctx.mcp!.url, headers: { Authorization: 'Bearer ${Z_MCP_TOKEN}' } });

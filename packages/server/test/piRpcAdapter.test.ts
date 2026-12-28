@@ -33,6 +33,7 @@ function context(): AdapterRunContext {
   const now = new Date().toISOString();
   return {
     agent: {
+      contextUsage: null, segmentTurnCount: 0, pendingBackgroundCount: 0,
       id: 'agent', displayName: 'Pi', handle: 'test', avatar: 'π', bio: '', category: 'work',
       adapterType: 'pi_rpc', workspacePath: root, permissionMode: 'safe_approval',
       worktreeEnabled: false, worktreePath: null, worktreeBranch: null, worktreeBaseRef: null,
@@ -42,6 +43,7 @@ function context(): AdapterRunContext {
       adapterConfig: { providerId: 'pi' }, skillIds: [], autonomous: defaultAutonomousAgentConfig(), createdAt: now, updatedAt: now,
     },
     run: {
+      usage: null,
       id: 'run', agentId: 'agent', triggerType: 'progress_report', status: 'running', postId: null,
       triggerCommentId: null, promptText: '', logTail: '', currentStep: '', errorMessage: null,
       permissionOverride: null, startedAt: now, finishedAt: null, createdAt: now,
@@ -62,7 +64,11 @@ async function start(ctx: AdapterRunContext, linger = false) {
   });
   spawn.mockReturnValue(child);
   const sent: string[] = [];
-  child.stdin.on('data', data => sent.push(data.toString()));
+  child.stdin.on('data', data => {
+    sent.push(data.toString());
+    if (!ctx.onUsage && JSON.parse(data).type === 'get_session_stats') queueMicrotask(() =>
+      emit({ type: 'response', command: 'get_session_stats', success: false }));
+  });
   child.stdin.on('finish', () => { if (!linger) child.emit('close', 0); });
   const kill = vi.spyOn(cli, 'killTree').mockImplementation(async () => { child.emit('close', null); });
   const emit = (record: object) => child.stdout.write(JSON.stringify(record) + '\n');
@@ -87,7 +93,43 @@ it.each([
   state();
   emit({ type: 'agent_settled' });
   await result;
-  expect(args).toEqual(['--mode', 'rpc', ...flags]);
+  expect(args.slice(0, 2 + flags.length)).toEqual(['--mode', 'rpc', ...flags]);
+  expect(args).toContain('--append-system-prompt');
+});
+
+it.each(['review', 'skill:review'])('puts %s first in the Pi prompt and moves all instructions into the system file', async command => {
+  const ctx = context();
+  ctx.skills = [{ id: 's', name: '审阅', slug: 'check', content: '先检查边界条件' }];
+  ctx.documents = [{ name: '需求.txt', text: '文档摘录' }];
+  ctx.postContext = '原动态：\n详情';
+  ctx.nativeSkill = { command, rest: '检查' };
+  const { args, state, sent, emit, result } = await start(ctx);
+  const system = readFileSync(args[args.indexOf('--append-system-prompt') + 1]!, 'utf8');
+  expect(system).toMatch(/私密系统指令[\s\S]*上次已完成[\s\S]*先检查边界条件[\s\S]*只读分析/);
+  state();
+  expect(sent).toHaveLength(2);
+  const { message } = JSON.parse(sent[1]!);
+  expect(message).toMatch(/^\/skill:review 检查\n\n原动态：\n详情\n\n附件：/);
+  expect(message).toContain('文档摘录');
+  expect(message).not.toMatch(/私密系统指令|上次已完成|先检查边界条件|只读分析|whoami/);
+  emit({ type: 'agent_settled' });
+  await result;
+  expect(readdirSync(root)).toHaveLength(1);
+});
+
+it('redacts native Pi system paths in WSL diagnostics and RPC failures', async () => {
+  const ctx = context();
+  ctx.agent.adapterConfig = { wslDistro: 'Ubuntu' };
+  ctx.agent.workspacePath = '/home/me/repo';
+  ctx.nativeSkill = { command: 'review', rest: '' };
+  const { child, args, state, emit, result } = await start(ctx);
+  const system = args[args.indexOf('--append-system-prompt') + 1]!;
+  state();
+  child.stderr.write('diagnostic: ' + system + '\n');
+  emit({ type: 'response', command: 'prompt', success: false, error: 'cannot open ' + system });
+  await expect(result).rejects.toThrow(/^Pi 请求失败：cannot open \[redacted\]/);
+  expect(ctx.onLog).toHaveBeenCalledWith(expect.stringContaining('diagnostic: [redacted]'));
+  expect(ctx.onLog).not.toHaveBeenCalledWith(expect.stringContaining(system));
 });
 
 it('waits for state, streams LF-framed updates and persists the settled reply after a retry', async () => {
@@ -103,7 +145,8 @@ it('waits for state, streams LF-framed updates and persists the settled reply af
   expect(args[args.indexOf('--tools') + 1]).toBe('read,grep,find,ls');
   expect(args).not.toContain('--session');
   const path = args[args.indexOf('--append-system-prompt') + 1]!;
-  expect(readFileSync(path, 'utf8')).toBe(ctx.agent.systemPrompt);
+  const system = readFileSync(path, 'utf8');
+  for (const rule of [ctx.agent.systemPrompt, ctx.agent.rolloverSummary, '先检查边界条件', '只读分析']) expect(system).toContain(rule);
   if (process.platform !== 'win32') expect(statSync(path).mode & 0o777).toBe(0o600);
   emit({ type: 'response', command: 'unrelated', success: true });
   expect(sent).toHaveLength(1);
@@ -114,8 +157,8 @@ it('waits for state, streams LF-framed updates and persists the settled reply af
   const prompt = JSON.parse(sent[1]!);
   expect(prompt.type).toBe('prompt');
   expect(prompt.message).toContain(ctx.prompt);
-  expect(prompt.message).toContain(ctx.agent.rolloverSummary);
-  expect(prompt.message).toContain('先检查边界条件');
+  expect(prompt.message).not.toContain(ctx.agent.rolloverSummary);
+  expect(prompt.message).not.toContain('先检查边界条件');
   expect(prompt.message).toContain(ctx.attachments[0]!.localSourcePath);
   expect(prompt.message).not.toContain(ctx.agent.systemPrompt);
   emit({ type: 'response', command: 'prompt', success: true });
@@ -279,11 +322,23 @@ it('aborts the RPC before killing the process tree and cleaning up', async () =>
   expect(readdirSync(root)).toHaveLength(1);
 });
 
+it.each([25, null])('waits for Pi stats after settlement with tokens=%s', async tokens => {
+  const onUsage = vi.fn();
+  const { state, sent, emit, result } = await start({ ...context(), onUsage });
+  state();
+  emit({ type: 'agent_settled' });
+  expect(JSON.parse(sent.at(-1)!)).toEqual({ type: 'get_session_stats' });
+  emit({ type: 'response', command: 'get_session_stats', success: true, data: { contextUsage: { tokens, contextWindow: 200 } } });
+  await result;
+  expect(onUsage.mock.calls[0]![0].context).toMatchObject({ usedTokens: tokens, windowTokens: 200,
+    percent: tokens === null ? null : 12.5, ...(tokens === null && { pendingAfterCompaction: true }) });
+});
+
 it('handles an older agent_end-only process that lingers after stdin closes', async () => {
   const ctx = context();
   ctx.agent.systemPrompt = '';
   const { state, answer, emit, result, args, kill } = await start(ctx, true);
-  expect(args).not.toContain('--append-system-prompt');
+  expect(args).toContain('--append-system-prompt');
   state();
   answer('完成');
   vi.useFakeTimers();

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AgentCategorySchema, AgentSchema, PermissionModeSchema } from './agents.js';
+import { AgentCategorySchema, AgentSchema, ContextUsageSourceSchema, PermissionModeSchema } from './agents.js';
 
 const id = z.string().min(1);
 const timestamp = z.iso.datetime({ offset: true });
@@ -105,7 +105,18 @@ export const RunStatusSchema = z.enum([
 ]);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+const optionalCount = z.int().nonnegative().optional();
+export const RunUsageSchema = z.strictObject({
+  inputTokens: optionalCount, cachedInputTokens: optionalCount, cacheCreationTokens: optionalCount,
+  outputTokens: optionalCount, totalTokens: optionalCount,
+  contextUsedTokens: optionalCount.nullable(), contextWindowTokens: optionalCount.nullable(),
+  contextPercent: z.number().min(0).max(100).nullish(), source: ContextUsageSourceSchema.optional(),
+  model: z.string().min(1).optional(), toolCalls: optionalCount, firstResponseMs: optionalCount, durationMs: optionalCount,
+});
+export type RunUsage = z.infer<typeof RunUsageSchema>;
+
 export const AgentRunSchema = z.object({
+  usage: RunUsageSchema.nullable().default(null),
   id,
   agentId: id,
   triggerType: RunTriggerTypeSchema,

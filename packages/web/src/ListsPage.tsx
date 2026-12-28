@@ -208,7 +208,8 @@ export function ListsPage({ listId, lists, agents, skills, onEvent, children }: 
           {actions(detail)}
           {full && !detail.isPinned && <p className="muted text-sm">{pinLimit}，请先取消一个置顶。</p>}
         </header>
-        <PostComposer key={detail.id} agents={agents} skills={skills} priorityAgentIds={detail.agentIds} onEvent={onEvent} />
+        <PostComposer key={detail.id} agents={agents} lists={lists} skills={skills}
+          priorityListId={detail.id} priorityAgentIds={detail.agentIds} onEvent={onEvent} />
       </section>
       {children}
     </>;

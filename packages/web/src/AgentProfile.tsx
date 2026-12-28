@@ -1,10 +1,11 @@
 import type { Agent, AgentRun, AutonomousStatus, LifecycleStatus, Skill } from '@z/shared';
 import { useRef, useState, type ReactNode } from 'react';
-import { FileText, Folder, GitBranch, MessageCircle, MessageSquarePlus, Pencil, ShieldQuestion, Sparkles, Square } from 'lucide-react';
+import { FileText, Folder, GitBranch, MessageCircle, Pencil, ShieldQuestion, Sparkles, Square } from 'lucide-react';
 import { AgentAutonomousStatus } from './AgentAutonomousStatus';
 import { AgentConversation } from './AgentConversation';
 import { AgentForm } from './AgentForm';
 import { AgentProfileEditor } from './AgentIdentity';
+import { ContextStrip } from './ContextGovernance';
 import { modelConfigPatch } from './ModelPicker';
 import { chatHref, Link, postHref } from './navigation';
 import { isLiveRun } from './realtime';
@@ -120,28 +121,11 @@ function ProfileHeader({ agent, agents, skills = [], onAgent, runs, metrics }: O
 function AgentSettings({ agent, agents, skills, onAgent, runs, autonomousStatus, autonomousRevision }:
   Omit<ProfileProps, 'children' | 'metrics'>) {
   const path = '/api/agents/' + encodeURIComponent(agent.id);
-  const [rolling, setRolling] = useState(false);
-  const [error, setError] = useState('');
-  const [result, setResult] = useState('');
-
-  async function rollover() {
-    if (!window.confirm('将把当前对话汇总到新的一段，原有记录仍可查看。确认继续？')) return;
-    setRolling(true);
-    setError('');
-    setResult('');
-    try {
-      const updated = await post<Agent>(path + '/rollover');
-      onAgent(updated);
-      setResult('已开启第 ' + updated.segmentIndex + ' 段对话，以下是交接摘要。');
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setRolling(false);
-    }
-  }
+  const [openedSegment, setOpenedSegment] = useState<number>();
+  const busy = runs.some(isLiveRun);
 
   return <div className="agent-stack">
-    {agent.autonomous?.enabled && <AgentAutonomousStatus key={agent.id} agent={agent} busy={rolling || runs.some(isLiveRun)}
+    {agent.autonomous?.enabled && <AgentAutonomousStatus key={agent.id} agent={agent} busy={busy}
       liveStatus={autonomousStatus} revision={autonomousRevision} />}
     <section className="card agent-panel agent-stack">
       <h2>基本设置</h2>
@@ -151,16 +135,14 @@ function AgentSettings({ agent, agents, skills, onAgent, runs, autonomousStatus,
     </section>
     {agent.worktreeEnabled && <WorktreeCard key={agent.workspacePath + ':' + agent.worktreeBranch}
       agent={agent} onAgent={onAgent} />}
-    {error && <p role="alert" className="error">{error}</p>}
     <section className="card agent-panel agent-stack">
       <h2>对话分段</h2>
-      <p className="muted">当前对话过长时，可以只带着摘要继续。完整历史仍保留在「绑定对话」中。</p>
-      <button className="btn self-start" disabled={rolling || agent.runtimeStatus === 'running'}
-        onClick={rollover}>
-        <MessageSquarePlus size={16} />{rolling ? '正在总结对话…' : '压缩总结并开启新对话段'}
-      </button>
-      {result && <p role="status">{result}</p>}
-      {agent.rolloverSummary && <p className="whitespace-pre-wrap text-sm muted">{agent.rolloverSummary}</p>}
+      <ContextStrip agent={agent} busy={busy} onUpdated={updated => {
+        onAgent(updated);
+        setOpenedSegment(updated.segmentIndex);
+      }} />
+      {openedSegment === agent.segmentIndex && <p role="status">已开启第 {openedSegment} 段对话</p>}
+      {agent.rolloverSummary.trim() && <p className="whitespace-pre-wrap text-sm muted">{agent.rolloverSummary}</p>}
     </section>
   </div>;
 }
