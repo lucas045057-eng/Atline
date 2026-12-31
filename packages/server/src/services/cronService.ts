@@ -40,9 +40,13 @@ export class CronService {
     }
   }
 
+  remove(agentId: string) {
+    this.jobs.get(agentId)?.stop();
+    this.jobs.delete(agentId);
+  }
+
   rebuild(agent: Agent) {
-    this.jobs.get(agent.id)?.stop();
-    this.jobs.delete(agent.id);
+    this.remove(agent.id);
     if (!this.started || agent.lifecycleStatus === 'archived' || !agent.cronEnabled || !agent.cronExpr) return;
     if (!Cron.validate(agent.cronExpr).valid) return;
     const job = new Cron(agent.cronExpr, { unref: true, catch: error => console.error('定时任务失败', error) }, self => {

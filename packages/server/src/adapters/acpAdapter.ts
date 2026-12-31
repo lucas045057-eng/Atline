@@ -173,7 +173,7 @@ class AcpEntry {
     const init = await peer.request('initialize', {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: fileCapabilities(this.cwd, this.wslDistro),
-      clientInfo: { name: 'z', title: 'Z', version: '0.1.0' },
+      clientInfo: { name: 'z', title: 'Atline', version: '0.1.0' },
     });
     if (init.protocolVersion !== PROTOCOL_VERSION) throw new Error('不支持此 ACP 协议版本');
     const session: NewSessionRequest = {

@@ -1,5 +1,5 @@
 import { lstatSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { WorktreeBranchSchema, type WorktreeStatus } from '@z/shared';
 import { HttpError } from './errors.js';
@@ -255,6 +255,11 @@ export async function inspectWorktree(input: ExistingWorktree & { baseRef: strin
   }
   status.diffStat = [status.diffStat, ...untracked].filter(Boolean).join('\n');
   return status;
+}
+
+export async function removeOrphanedWorktree(input: ManagedPath & { worktreePath: string }) {
+  const { path } = managedPath(input, input.worktreePath);
+  await rm(path, { recursive: true, force: true, maxRetries: 3 });
 }
 
 export async function removeWorktree(input: Checkout & ManagedPath & {

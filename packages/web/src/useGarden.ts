@@ -5,6 +5,8 @@ import type {
 } from '@z/shared';
 import { api, ApiError, errorText } from './api';
 import { appendPage, applyEvent, indexRuns, isLiveRun, snapshot, type Counts, type Garden, type Page, type View } from './realtime';
+import { evictNativeSkills } from './providerCache';
+import { clearChatDraft } from './useChatDraft';
 import { useEventStream } from './useEventStream';
 import { workItem } from './work';
 
@@ -51,7 +53,10 @@ async function load(view: View, signal: AbortSignal, pageCount: number, fetchNot
       return [];
     }),
     view.chat?.agentId ? api<ChatDetail>('/api/agents/' + encodeURIComponent(view.chat.agentId) + '/chat', { signal })
-      : undefined,
+      .catch(error => {
+        if (error instanceof ApiError && error.status === 404) return undefined;
+        throw error;
+      }) : undefined,
     showWork ? api<WorkRun[]>('/api/runs/active', { signal }).catch(() => undefined) : undefined,
     api<Todo[]>('/api/todos', { signal }).catch(() => undefined),
   ]);
@@ -74,12 +79,13 @@ async function load(view: View, signal: AbortSignal, pageCount: number, fetchNot
     });
     state.work = visibleRuns.map(run => workItem(run));
   }
+  if (view.chat?.agentId && !chat) return applyEvent(state, { type: 'agent.deleted', data: { id: view.chat.agentId } });
   return state;
 }
 
 function affectsNotifications(event: SseEvent) {
   return (event.type === 'notifications.updated' && !event.data.seenIds?.length) || event.type === 'approval.created'
-    || event.type === 'approval.updated' || event.type === 'run.status';
+    || event.type === 'approval.updated' || event.type === 'run.status' || event.type === 'agent.deleted';
 }
 
 export function useGarden(view: View, showWork: boolean) {
@@ -100,6 +106,13 @@ export function useGarden(view: View, showWork: boolean) {
     setState(current => current && { ...current, ...counts });
   }, []);
   const onEvent = useCallback((event: SseEvent) => {
+    if (event.type === 'agent.deleted') {
+      evictNativeSkills(event.data.id);
+      clearChatDraft(event.data.id);
+      setActivityRevision(n => n + 1);
+      setAutonomousRevision(n => n + 1);
+      setBookmarksRevision(n => n + 1);
+    }
     if (event.type === 'post.created' || event.type === 'post.updated' || event.type === 'comment.created') {
       setActivityRevision(n => n + 1);
     }

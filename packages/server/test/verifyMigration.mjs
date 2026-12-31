@@ -44,8 +44,11 @@ function verify(db) {
     for (const agent of before.agents) Object.assign(agent, { context_usage_json: null, prompt_state_json: null });
     for (const run of before.agent_runs) run.usage_json = null;
   }
+  if (from < 16) {
+    for (const agent of before.agents) agent.is_pinned = 0;
+  }
   runMigrations(db);
-  assert.equal(version(), 15);
+  assert.equal(version(), 16);
   assert(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='background_updates_pending'").get());
   if (from < 15) assert.equal(db.prepare('SELECT count(*) AS total FROM background_updates').get().total, 0);
   const permission = db.prepare("SELECT dflt_value FROM pragma_table_info('agents') WHERE name='permission_mode'").get();

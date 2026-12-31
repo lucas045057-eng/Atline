@@ -252,7 +252,7 @@ function LocalAccess({ initiallyEnabled, onSettings }: {
           <RefreshCw size={15} />重置 PIN 与配对码
         </button>
       </div>
-    </> : <p className="muted">开启后，可用同一网络下的手机扫码访问 Z。请只在可信网络中开启。</p>}
+    </> : <p className="muted">开启后，可用同一网络下的手机扫码访问 Atline。请只在可信网络中开启。</p>}
   </>;
 }
 
@@ -286,7 +286,7 @@ function Pairing({ initialPin }: { initialPin?: string }) {
     {lan?.enabled && lan.qrDataUrl && <img src={lan.qrDataUrl} alt="手机配对二维码" width="164" height="164" />}
     <div className="settings-details">
       {lan?.enabled && lan.url && <>
-        <p>手机连上同一网络后，扫码打开 Z，或在浏览器中输入下方地址。</p>
+        <p>手机连上同一网络后，扫码打开 Atline，或在浏览器中输入下方地址。</p>
         <div><span>{lan.url}</span><CopyButton text={lan.url} label="复制地址" /></div>
       </>}
       {error || (lan && !lan.url) ? <div>

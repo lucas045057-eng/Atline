@@ -10,7 +10,7 @@ const host = listenHost(server.services.settings.lanEnabled);
 try {
   const address = await server.app.listen({ host, port });
   server.startRuntime();
-  console.log('Z 已启动 ' + address);
+  console.log('Atline 已启动 ' + address);
 } catch (error) {
   await server.close();
   throw error;

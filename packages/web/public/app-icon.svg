@@ -1,21 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <title>Z</title>
+  <title>Atline</title>
   <defs>
-    <linearGradient id="blue" x1=".3" x2=".7" y2="1">
-      <stop stop-color="#0fa9ff"/>
-      <stop offset=".48" stop-color="#0075ff"/>
+    <linearGradient id="atline-monogram-blue" gradientUnits="userSpaceOnUse"
+                    x1="18" y1="12" x2="45" y2="55">
+      <stop offset="0" stop-color="#0fa9ff"/>
+      <stop offset="0.5" stop-color="#0075ff"/>
       <stop offset="1" stop-color="#1c3efe"/>
     </linearGradient>
   </defs>
   <style>
     @media (prefers-color-scheme: dark) {
-      #reply { fill: #f2f6ff }
+      #atline-thread-node { fill: #f2f6ff; }
     }
   </style>
-  <path fill="url(#blue)" d="M2 16C2 7 8 1 17 1H36C42.6 1 48 5.4 48 12
-    H18Q16 12 16 14V21H32L19 34Q16 37 16 41V44
-    Q14 44 12 43.4L5 47.7C3 48.9 1.7 48.1 2 45.7L3.2 36.9Q2 34 2 30Z"/>
-  <path id="reply" fill="#101420" d="M48 12C56 12 62 18 62 26V40
-    Q62 47 57 51.5L58 60C58.3 62.4 57 63.2 55 62L43 55H28
-    C21.4 55 16 50.6 16 44H46Q48 44 48 42V35H32L45 22Q48 19 48 15Z"/>
+  <path fill="url(#atline-monogram-blue)"
+        d="M17.84 29 Q13.83 29 15.52 25.37 L21.89 11.69
+           A11.15 11.15 0 0 1 42.11 11.69 L59.42 48.86
+           A6.25 6.25 0 0 1 48.08 54.14 L32.77 21.25
+           Q32 19.6 31.23 21.25 L28.9 26.26 Q27.62 29 24.58 29 Z"/>
+  <g id="atline-thread-node" fill="#101420">
+    <path d="M4.58 48.86 L9.29 38.75 Q10.81 35.5 14.4 35.5 H29.5 V46.5 H20.59
+             Q19.47 46.5 19 47.51 L15.92 54.14 A6.25 6.25 0 0 1 4.58 48.86 Z"/>
+    <circle cx="29.25" cy="41" r="7.75"/>
+  </g>
 </svg>

@@ -49,6 +49,18 @@ it('updates the author without discarding pending approval notes or the original
   expect(screen.getAllByText('常春藤')).toHaveLength(items.length);
 });
 
+it('hides stale profile and chat links for deleted agents but keeps post links', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({
+    ...initial, items: items.map(item => ({ ...item, agent: null })),
+  })));
+  const { container } = show();
+  expect(await screen.findAllByText('已删除的 Agent')).toHaveLength(items.length);
+  expect(screen.getAllByRole('img', { name: '已删除的 Agent' })).toHaveLength(items.length);
+  expect(container).not.toHaveTextContent(/常春藤|🌱/);
+  expect(container.querySelector('a[href^="/agents/"], a[href^="/chat/"]')).toBeNull();
+  expect(container.querySelector('a[href="/posts/p2#comment-c2"]')).toBeVisible();
+});
+
 it('opens sources and shows just pending approvals or activity on the two filtered tabs', async () => {
   const request = vi.fn(async (url: string) => {
     const tab = new URL(url, 'http://localhost').searchParams.get('tab');

@@ -4,7 +4,7 @@ import { ChevronDown, ChevronLeft, CloudOff, Plus } from 'lucide-react';
 import { AuthGate } from './AuthGate';
 import { CreateAgentModal } from './CreateAgentModal';
 import { EmptyState } from './EmptyState';
-import { AgentLinks, Header, SearchBox, useDesktop } from './Header';
+import { AgentLinks, Header, SearchBox, selectSidebarAgents, useDesktop } from './Header';
 import { MyProfile } from './MyProfile';
 import { chatRoute, feedHref, Link, navigate, replaceRoute, returnToFeed, tagRoute, useProfileTab, useRoute } from './navigation';
 import { PostComposer } from './PostComposer';
@@ -32,7 +32,7 @@ function EmptyFeed({ view, firstVisit, create }: { view: View; firstVisit: boole
     {view.listId ? '列表成员发布或被提及的动态会出现在这里。' : '还没有人聊过这个话题，来发第一条动态吧。'}
   </EmptyState>;
   const intro = firstVisit && !view.agentId && view.tab === 'all';
-  if (intro) return <EmptyState kind="feed" title="在 Z 发布第一条动态"
+  if (intro) return <EmptyState kind="feed" title="在 Atline 发布第一条动态"
     action={<button className="btn primary" onClick={create}><Plus size={17} />新建 Agent</button>}>
     选择电脑上的 AI 工具，新建第一个 Agent。
   </EmptyState>;
@@ -99,7 +99,7 @@ function AppShell({ auth }: { auth: AuthStatus }) {
     const tag = tagRoute(path);
     return tag ? { tab: 'all', tag } : { tab: 'all', page: 'missing' };
   }, [path, tab, listId, memo]);
-  const showRail = desktop && !view.chat;
+  const showRail = desktop && !view.chat && view.page !== 'lists';
   const garden = useGarden(view, showRail || path === '/');
   const { state, onEvent, offline, error, refresh } = garden;
   const agents = state?.agents ?? [];
@@ -133,7 +133,7 @@ function AppShell({ auth }: { auth: AuthStatus }) {
     content = <>
       <HomeTabs view={view} pinned={pinned} />
       {!desktop && <AgentWorkPanel compact agents={visible} {...workPanel} />}
-      {!desktop && visible.length > 0 && <AgentLinks agents={visible} />}
+      {!desktop && visible.length > 0 && <AgentLinks agents={selectSidebarAgents(agents)} />}
       <div className="feed-sheet home-sheet">
         {state && <div className="home-editor">
           <Avatar avatar={state.settings.humanProfile.avatar} />
@@ -155,14 +155,14 @@ function AppShell({ auth }: { auth: AuthStatus }) {
     content = !error && loading;
   } else if (path === '/me') {
     content = <MyProfile tab={profileTab} revision={garden.profileRevision}
-      profile={state.settings.humanProfile} agents={agents} onEvent={onEvent}>{sheet}</MyProfile>;
+      profile={state.settings.humanProfile} agents={agents} onEvent={onEvent} onDeleted={() => navigate('/lists')}>{sheet}</MyProfile>;
   } else if (view.page === 'notifications') {
     content = <NotificationsPage agents={agents} onEvent={onEvent} onCounts={garden.onCounts}
       initial={state.initialNotifications} seenIds={state.seenNotificationIds} revision={garden.notificationsRevision} />;
   } else if (view.page === 'bookmarks') {
     content = <BookmarksPage agents={agents} settings={state.settings} onEvent={onEvent} revision={garden.bookmarksRevision} />;
   } else if (view.page === 'lists' || view.listId) {
-    content = <ListsPage listId={view.listId} lists={state.lists} agents={agents} skills={state.skills} onEvent={onEvent}>
+    content = <ListsPage listId={view.listId} lists={state.lists} agents={agents} skills={state.skills} onCreate={create} onEvent={onEvent}>
       {sheet}
     </ListsPage>;
   } else if (view.page === 'skills') {
@@ -172,12 +172,12 @@ function AppShell({ auth }: { auth: AuthStatus }) {
   } else if (profile) {
     content = <AgentProfile key={profile.id} agent={profile} agents={agents} skills={state.skills} runs={runs} metrics={metrics}
       autonomousStatus={state.autonomousByAgent?.[profile.id]} autonomousRevision={garden.autonomousRevision}
-      onAgent={data => onEvent({ type: 'agent.updated', data })}>{sheet}</AgentProfile>;
+      onEvent={onEvent} onDeleted={() => navigate('/lists')} onAgent={data => onEvent({ type: 'agent.updated', data })}>{sheet}</AgentProfile>;
   } else {
     content = view.postId ? sheet : missing;
   }
 
-  return <div className={'garden-layout' + (view.chat ? ' chat-layout' : path === '/' ? ' home-layout' : '')}>
+  return <div className={'garden-layout' + (view.chat ? ' chat-layout' : path === '/' ? ' home-layout' : view.page === 'lists' ? ' directory-shell' : '')}>
     <Header desktop={desktop} agents={agents} visible={visible} agentId={view.agentId}
       unreadCount={unreadCount} pendingApprovalCount={state?.pendingApprovalCount} chatCount={chatCount} lanEnabled={lanEnabled}
       onCreate={create} onSettings={() => setModal('settings')} onTodos={() => setModal('todos')} />
@@ -190,7 +190,7 @@ function AppShell({ auth }: { auth: AuthStatus }) {
         {error}<button className="btn" onClick={refresh}>重试</button></div>}
       <Suspense fallback={loading}>{content}</Suspense>
     </main>
-    {showRail && <aside className="right-rail" aria-label="Z 概况">
+    {showRail && <aside className="right-rail" aria-label="Atline 概况">
       <SearchBox agents={agents} />
       <AgentWorkPanel agents={visible} {...workPanel} />
       <section aria-label="待办事项"><h2>待办事项</h2>{todos}</section>

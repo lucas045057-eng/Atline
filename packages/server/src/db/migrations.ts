@@ -653,6 +653,10 @@ const migrations = [
     );
     CREATE INDEX background_updates_pending ON background_updates(agent_id, synced_at, created_at);
   ` },
+  {
+    version: 16,
+    sql: 'ALTER TABLE agents ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1));',
+  },
 ];
 
 function migrateAgentPermissions(db: DatabaseSync, sql: string): void {

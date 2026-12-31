@@ -17,6 +17,7 @@ async function login(payload: { pin: string } | { pairToken: string }) {
   const result = await server.app.inject({ method: 'POST', url: '/api/auth/login', remoteAddress, payload });
   expect(result.statusCode).toBe(200);
   const cookie = String(result.headers['set-cookie']);
+  expect(cookie).toMatch(/^atline_session=/);
   expect(cookie).toMatch(/HttpOnly/i);
   expect(cookie).toMatch(/SameSite=Lax/i);
   return cookie.split(';')[0]!;
@@ -119,27 +120,49 @@ it('rotates PIN, pairing token and session signing key together', async () => {
   expect((await lan('/api/feed', cookie)).statusCode).toBe(403);
 });
 
-it.each([false, true])('reopens persisted settings and credentials (legacy=%s)', async legacy => {
-  const dir = mkdtempSync(join(process.cwd(), '.test-settings-'));
+it.each([
+  ['atline.sqlite', 'atline_session'],
+  ['z.sqlite', 'z_session'],
+  ['backyard.sqlite', 'backyard_session'],
+] as const)('reopens %s and authenticates the existing %s cookie', async (filename, cookieName) => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'atline-test-settings-'));
   try {
     await server.close();
     const options = { dataDir: dir, port: 4521, providerOptions: noLocalProviders };
-    server = await createApp({ ...options, dbPath: legacy ? join(dir, 'backyard.sqlite') : undefined });
+    server = await createApp({ ...options, dbPath: filename === 'atline.sqlite' ? undefined : join(dir, filename) });
     await server.setLanEnabled(true);
     const previous = await settings();
     const current = await login({ pairToken: previous.lanPairToken! });
-    expect(current).toMatch(/^z_session=/);
-    const cookie = legacy ? current.replace(/^z_session=/, 'backyard_session=') : current;
+    const cookie = current.replace(/^atline_session=/, cookieName + '=');
     await server.close();
     server = await createApp(options);
-    expect(existsSync(join(dir, 'z.sqlite'))).toBe(!legacy);
+    for (const file of ['atline.sqlite', 'z.sqlite', 'backyard.sqlite']) {
+      expect(existsSync(join(dir, file))).toBe(file === filename);
+    }
     expect(await settings()).toEqual(previous);
     expect((await lan('/api/feed', cookie)).statusCode).toBe(200);
     const logout = await server.app.inject({ method: 'POST', remoteAddress, url: '/api/auth/logout', headers: { cookie } });
-    expect(String(logout.headers['set-cookie'])).toContain(cookie.split('=')[0] + '=; Max-Age=0');
+    expect(logout.statusCode).toBe(200);
+    expect(String(logout.headers['set-cookie'])).toContain('atline_session=; Max-Age=0');
+    expect(String(logout.headers['set-cookie'])).toContain(cookieName + '=; Max-Age=0');
   } finally {
     await server.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('uses the newest cookie present and clears all three names on logout', async () => {
+  await server.setLanEnabled(true);
+  const current = await login({ pairToken: (await settings()).lanPairToken! });
+  const z = current.replace(/^atline_session=/, 'z_session=');
+  const backyard = current.replace(/^atline_session=/, 'backyard_session=');
+  expect((await lan('/api/feed', backyard + '; z_session=invalid')).statusCode).toBe(401);
+  expect((await lan('/api/feed', z + '; atline_session=invalid')).statusCode).toBe(401);
+  const cookie = 'backyard_session=old; z_session=old; ' + current;
+  const logout = await server.app.inject({ method: 'POST', remoteAddress, url: '/api/auth/logout', headers: { cookie } });
+  expect(logout.statusCode).toBe(200);
+  for (const name of ['atline_session', 'z_session', 'backyard_session']) {
+    expect(String(logout.headers['set-cookie'])).toContain(name + '=; Max-Age=0');
   }
 });
 
@@ -255,7 +278,7 @@ it('rate-limits PIN brute force with 429 + Retry-After, resists X-Forwarded-For 
 
   expect((await server.app.inject({ method: 'POST', url: '/api/settings/lan/reset-pin' })).statusCode).toBe(200);
   const rotated = await settings();
-  expect(await login({ pin: rotated.lanPinPlain! })).toMatch(/^z_session=/);
+  expect(await login({ pin: rotated.lanPinPlain! })).toMatch(/^atline_session=/);
 
   const wrong2 = rotated.lanPinPlain === '123456' ? '234567' : '123456';
   for (let i = 0; i < 3; i++) {
@@ -269,7 +292,7 @@ it('rate-limits PIN brute force with 429 + Retry-After, resists X-Forwarded-For 
 
   await server.setLanEnabled(false);
   await server.setLanEnabled(true);
-  expect(await login({ pin: rotated.lanPinPlain! })).toMatch(/^z_session=/);
+  expect(await login({ pin: rotated.lanPinPlain! })).toMatch(/^atline_session=/);
 });
 
 it('rejects concurrent wrong-PIN bursts synchronously and keeps QR pairToken working during global PIN lockout', async () => {

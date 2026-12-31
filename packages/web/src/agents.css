@@ -64,6 +64,25 @@
 .card.agent-panel { border-radius: 20px; }
 .agent-panel h2 { font-size: 17px; font-weight: 650; }
 .agent-panel:not(.agent-stack) h2 + p { margin-top: 10px; font-size: 14px; }
+.card.agent-danger { border: 1px solid color-mix(in srgb, var(--danger) 22%, var(--line)); }
+.agent-danger .btn { align-self: flex-start; }
+.agent-delete-targets, .agent-delete-targets li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.agent-delete-targets { max-height: 22dvh; overflow-y: auto; gap: 8px 16px; }
+.agent-delete-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 12px;
+  padding: 14px;
+  background: var(--surface);
+  border-radius: 14px;
+}
+.agent-delete-counts dt { color: var(--muted); font-size: 12px; }
+.agent-delete-counts dd { font-weight: 600; font-variant-numeric: tabular-nums; }
 .agent-badge {
   display: inline-block;
   border-radius: 8px;

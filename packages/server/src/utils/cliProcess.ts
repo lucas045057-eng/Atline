@@ -65,7 +65,7 @@ export function resolveCommand(command: string, env: NodeJS.ProcessEnv = process
 
 export function resolveCli(name: Cli, env: NodeJS.ProcessEnv = process.env, override?: string) {
   const key = name.toUpperCase() + '_PATH';
-  const requested = override ?? env['Z_' + key] ?? env['BACKYARD_' + key];
+  const requested = override ?? env['ATLINE_' + key] ?? env['Z_' + key] ?? env['BACKYARD_' + key];
   if (requested && !/\.(cmd|bat|ps1)$/i.test(requested)) {
     if (process.platform === 'win32' && !/\.(exe|[cm]?js)$/i.test(requested)) {
       throw new Error('CLI 必须指向可执行文件或 JavaScript 入口');

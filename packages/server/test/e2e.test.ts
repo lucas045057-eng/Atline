@@ -90,7 +90,7 @@ async function completed(id: string, trigger: AgentRun['triggerType'], count = 1
 it('serves the built SPA, deep links and API on one loopback port with nosniff', async () => {
   expect(new URL(server.origin).hostname).toBe('127.0.0.1');
   const index = await readFile(new URL('../../web/dist/index.html', import.meta.url), 'utf8');
-  expect(index).toContain('<title>Z</title>');
+  expect(index).toContain('<title>Atline</title>');
   for (const path of ['/', '/agents/demo', '/api/health']) {
     const response = await request(path, { status: 200 });
     expect(response.headers.get('x-content-type-options'), path).toBe('nosniff');

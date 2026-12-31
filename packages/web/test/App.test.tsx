@@ -603,7 +603,7 @@ it('loads a list directly and handles a deleted list without showing the global 
   history.replaceState(null, '', '/lists/l1');
   const { fetch, emit } = setup(url => url.pathname === '/api/lists' ? Promise.resolve(Response.json([list])) : undefined);
   expect(await screen.findByRole('heading', { name: '创作' })).toBeVisible();
-  expect(screen.getByRole('link', { name: '列表' })).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByRole('link', { name: '通讯录' })).toHaveAttribute('aria-current', 'page');
   expect(fetch).toHaveBeenCalledWith('/api/feed?listId=l1', expect.anything());
   emit({ type: 'lists.updated', data: [] });
   expect(screen.queryByText('今日进度')).toBeNull();

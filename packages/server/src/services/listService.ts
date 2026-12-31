@@ -45,9 +45,7 @@ export class ListService {
         id, input.name ?? String(current!.name), input.description ?? current?.description ?? '',
         Number(pinned), input.pinOrder ?? order, now, now);
       if (input.agentIds) {
-        const ids = JSON.stringify(input.agentIds);
-        const missing = this.db.prepare('SELECT value FROM json_each(?) EXCEPT SELECT id FROM agents').get(ids);
-        if (missing) throw new HttpError(400, '列表包含不存在的 Agent');
+        const ids = this.memberIds(input.agentIds);
         this.db.prepare('DELETE FROM agent_list_members WHERE list_id=?').run(id);
         this.db.prepare('INSERT INTO agent_list_members(list_id,agent_id,added_at) SELECT ?,value,? FROM json_each(?)')
           .run(id, now, ids);
@@ -56,13 +54,45 @@ export class ListService {
     return this.publish().find(list => list.id === id)!;
   }
 
+  private memberIds(agentIds: string[]) {
+    const ids = JSON.stringify(agentIds);
+    const missing = this.db.prepare('SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM agents)').get(ids);
+    if (missing) throw new HttpError(400, '列表包含不存在的 Agent');
+    return ids;
+  }
+
+  addAgents(listId: string, agentIds: string[]): AgentList {
+    return this.changeMembers(listId, agentIds, 'add');
+  }
+
+  removeAgents(listId: string, agentIds: string[]): AgentList {
+    return this.changeMembers(listId, agentIds, 'remove');
+  }
+
+  private changeMembers(listId: string, agentIds: string[], action: 'add' | 'remove') {
+    transaction(this.db, () => {
+      const now = new Date().toISOString();
+      const result = this.db.prepare('UPDATE agent_lists SET updated_at=? WHERE id=?').run(now, listId);
+      if (!result.changes) throw new HttpError(404, '列表不存在');
+      const ids = this.memberIds(agentIds);
+      if (action === 'add') {
+        this.db.prepare(`INSERT OR IGNORE INTO agent_list_members(list_id,agent_id,added_at)
+          SELECT ?,value,? FROM json_each(?) ORDER BY key`).run(listId, now, ids);
+      } else {
+        this.db.prepare(`DELETE FROM agent_list_members WHERE list_id=?
+          AND agent_id IN (SELECT value FROM json_each(?))`).run(listId, ids);
+      }
+    });
+    return this.publish().find(list => list.id === listId)!;
+  }
+
   delete(id: string) {
     if (!this.db.prepare('DELETE FROM agent_lists WHERE id=?').run(id).changes) throw new HttpError(404, '列表不存在');
     this.publish();
     return { ok: true };
   }
 
-  private publish() {
+  publish() {
     const data = this.list();
     this.sse.broadcast({ type: 'lists.updated', data });
     return data;

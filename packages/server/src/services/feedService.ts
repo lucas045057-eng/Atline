@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  CreateCommentInputSchema, CreatePostInputSchema, extractMentions, indexAgentHandles,
-  type Agent, type AgentRun, type Comment, type CreateCommentInput, type CreatePostInput, type Post,
+  CreateCommentInputSchema, CreatePostInputSchema, EvidenceBundleSchema, extractMentions, indexAgentHandles,
+  type Agent, type AgentRun, type Comment, type CreateCommentInput, type CreatePostInput, type EvidenceBundle, type Post,
 } from '@z/shared';
 import { indexTags } from '../db/migrations.js';
 import { broadcastNotifications, clearSeenThreads, postNotificationId } from './notificationService.js';
 import { transaction } from '../db/database.js';
 import { HttpError } from '../utils/errors.js';
+import { mergeEvidence } from '../utils/evidence.js';
 import type { AgentService } from './agentService.js';
 import { insertQueuedRun } from './runQueue.js';
 import { type FeedQuery, readPage, readPost } from './feedReader.js';
@@ -79,6 +80,7 @@ export class FeedService {
           if (attention) this.markPostUnread(postId, 'cron');
           this.db.prepare("DELETE FROM post_tags WHERE post_id=? AND source_type='post'").run(postId);
           indexTags(this.db, 'post', postId, postId, input.body, now);
+          linkAttachments(this.db, 'post', postId, input.attachmentIds);
         }
       } else {
         const result = this.db.prepare(`UPDATE posts SET is_archived=1, needs_attention=0, updated_at=?
@@ -90,6 +92,7 @@ export class FeedService {
     });
     this.sse.broadcast({ type: 'post.updated', data: post });
     this.broadcastAttention();
+    return post;
   }
 
   createHumanComment(postId: string, input: CreateCommentInput): Comment {
@@ -98,6 +101,67 @@ export class FeedService {
 
   createAgentComment(agentId: string, postId: string, { runId, ...input }: AgentCommentInput): Comment {
     return this.writeComment(this.agents.get(agentId), postId, CreateCommentInputSchema.parse(input), runId ?? null);
+  }
+
+  updateAgentComment(agentId: string, commentId: string,
+    input: { body?: string; evidence?: EvidenceBundle; attachmentIds?: string[] }): Comment {
+    const { post, comment, attentionChanged } = this.commit(() => {
+      const agent = this.agents.get(agentId);
+      const row = this.db.prepare('SELECT post_id, body, evidence_json FROM comments WHERE id=? AND author_agent_id=?')
+        .get(commentId, agentId);
+      if (!row) throw new HttpError(404, '评论不存在');
+      const postId = String(row.post_id);
+      const nextBody = input.body?.trim() || String(row.body);
+      const merged = mergeEvidence(EvidenceBundleSchema.parse(JSON.parse(String(row.evidence_json))), input.evidence);
+      const now = new Date().toISOString();
+      this.db.prepare('UPDATE comments SET body=?, evidence_json=? WHERE id=?')
+        .run(nextBody, JSON.stringify(merged), commentId);
+      this.db.prepare("DELETE FROM post_tags WHERE source_type='comment' AND source_id=?").run(commentId);
+      indexTags(this.db, 'comment', commentId, postId, nextBody, now);
+      linkAttachments(this.db, 'comment', commentId, input.attachmentIds);
+      const original = this.db.prepare('SELECT needs_attention FROM posts WHERE id=?').get(postId);
+      const previous = Boolean(original?.needs_attention);
+      if (agent.lifecycleStatus === 'active') {
+        this.db.prepare('INSERT OR IGNORE INTO unread_activity(notification_id, post_id, comment_id) VALUES (?, ?, ?)')
+          .run('comment:' + commentId, postId, commentId);
+      }
+      this.db.prepare('UPDATE posts SET needs_attention=(needs_attention OR ?), updated_at=? WHERE id=?')
+        .run(Number(agent.lifecycleStatus === 'active'), now, postId);
+      const post = this.getPost(postId);
+      const comment = post.comments.find(item => item.id === commentId)!;
+      return { post, comment, attentionChanged: previous !== post.needsAttention };
+    });
+    this.sse.broadcast({ type: 'post.updated', data: post });
+    this.broadcastAttention(attentionChanged);
+    return comment;
+  }
+
+  updateAgentPost(agentId: string, postId: string,
+    input: { body?: string; category?: Post['category']; evidence?: EvidenceBundle; needsAttention?: boolean; attachmentIds?: string[] }): Post {
+    const { post, attentionChanged } = this.commit(() => {
+      const agent = this.agents.get(agentId);
+      const row = this.db.prepare('SELECT body, category, evidence_json, needs_attention FROM posts WHERE id=? AND author_agent_id=?')
+        .get(postId, agentId);
+      if (!row) throw new HttpError(404, '动态不存在');
+      const nextBody = input.body?.trim() || String(row.body);
+      const nextCategory = input.category && input.category !== 'memo' ? input.category : String(row.category);
+      const merged = mergeEvidence(EvidenceBundleSchema.parse(JSON.parse(String(row.evidence_json))), input.evidence);
+      const previous = Boolean(row.needs_attention);
+      const nextAttention = input.needsAttention !== undefined
+        ? (agent.lifecycleStatus === 'active' && input.needsAttention)
+        : previous;
+      const now = new Date().toISOString();
+      this.db.prepare('UPDATE posts SET body=?, category=?, evidence_json=?, needs_attention=?, updated_at=? WHERE id=?')
+        .run(nextBody, nextCategory, JSON.stringify(merged), Number(nextAttention), now, postId);
+      this.db.prepare("DELETE FROM post_tags WHERE post_id=? AND source_type='post'").run(postId);
+      indexTags(this.db, 'post', postId, postId, nextBody, now);
+      linkAttachments(this.db, 'post', postId, input.attachmentIds);
+      const post = this.getPost(postId);
+      return { post, attentionChanged: previous !== post.needsAttention };
+    });
+    this.sse.broadcast({ type: 'post.updated', data: post });
+    this.broadcastAttention(attentionChanged);
+    return post;
   }
 
   setCommentHidden(id: string, isHidden: boolean): Comment {

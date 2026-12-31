@@ -46,6 +46,22 @@ it('updates bookmarked authors by ID and keeps human authors and historical cont
   expect(request).toHaveBeenCalledOnce();
 });
 
+it('labels deleted authors while retaining bookmarks and links to surviving posts and comments', async () => {
+  const deleted = { authorType: 'agent', authorAgent: null, authorAgentId: null };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json([
+    { ...items[0], post: { ...post, ...deleted } }, { ...items[1], comment: { ...comment, ...deleted } },
+    { ...items[2], agent: null },
+  ])));
+  const { container } = show();
+  expect(await screen.findAllByText('已删除的 Agent')).toHaveLength(3);
+  expect(screen.getAllByRole('img', { name: '已删除的 Agent' })).toHaveLength(3);
+  expect(container).not.toHaveTextContent(/小桃|🌱|🍑/);
+  expect(container.querySelector('a[href^="/agents/"], a[href^="/chat/"]')).toBeNull();
+  expect(screen.getByRole('link', { name: '查看动态' })).toHaveAttribute('href', '/posts/p1');
+  expect(screen.getByRole('link', { name: '查看评论' })).toHaveAttribute('href', '/posts/p1#comment-c1');
+  expect(screen.getAllByRole('button', { name: '取消收藏' })).toHaveLength(3);
+});
+
 it('shows hydrated authors, safe Markdown and direct source links for all four filters', async () => {
   const request = vi.fn(async (url: string) => {
     const type = new URL(url, 'http://localhost').searchParams.get('type');

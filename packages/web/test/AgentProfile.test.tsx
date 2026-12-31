@@ -36,7 +36,7 @@ function showProfile(changes: Partial<Agent>, routes: Record<string, unknown>) {
   vi.stubGlobal('fetch', fetcher);
   function Page() {
     const [current, setCurrent] = useState(initial);
-    return <AgentProfile agent={current} onAgent={setCurrent} runs={[]}>主页动态</AgentProfile>;
+    return <AgentProfile onEvent={vi.fn()} agent={current} onAgent={setCurrent} runs={[]}>主页动态</AgentProfile>;
   }
   render(<Page />);
   return fetcher;
@@ -45,7 +45,7 @@ function showProfile(changes: Partial<Agent>, routes: Record<string, unknown>) {
 it('主页仅显示已装备的技能包链接，设置同步勾选状态', async () => {
   vi.stubGlobal('fetch', async () => Response.json(catalog));
   const other = { ...skill, id: 's2', name: '写作', slug: 'write' };
-  render(<AgentProfile agent={agent({ skillIds: [skill.id, 'deleted'] })} skills={[skill, other]}
+  render(<AgentProfile onEvent={vi.fn()} agent={agent({ skillIds: [skill.id, 'deleted'] })} skills={[skill, other]}
     onAgent={vi.fn()} runs={[]}>主页动态</AgentProfile>);
   expect(screen.getByRole('link', { name: '/review' })).toHaveAttribute('href', '/skills');
   expect(screen.queryByRole('link', { name: '/write' })).toBeNull();
@@ -213,7 +213,7 @@ it('仅查看高级模式后，其他设备的新计划仍会同步且不会被�
   const updated = { ...current, cronExpr: '15 7 * * *' };
   const fetcher = vi.fn(async (_path: string, _options?: RequestInit) => Response.json(updated));
   vi.stubGlobal('fetch', fetcher);
-  const page = (data: Agent) => <AgentProfile agent={data} onAgent={vi.fn()} runs={[]}>主页动态</AgentProfile>;
+  const page = (data: Agent) => <AgentProfile onEvent={vi.fn()} agent={data} onAgent={vi.fn()} runs={[]}>主页动态</AgentProfile>;
   const { rerender } = render(page(current));
   fireEvent.click(screen.getByRole('button', { name: '编辑资料' }));
   const form = within(screen.getByRole('dialog'));
@@ -307,7 +307,7 @@ it('保存自定义模型后，其他设备切回目录内模型会退出自定�
   const fetcher = vi.fn(async (path: string, _options?: RequestInit) =>
     Response.json(path.startsWith('/api/models?') ? catalog : saved));
   vi.stubGlobal('fetch', fetcher);
-  const page = (data: Agent) => <AgentProfile agent={data} onAgent={vi.fn()} runs={[]}>主页动态</AgentProfile>;
+  const page = (data: Agent) => <AgentProfile onEvent={vi.fn()} agent={data} onAgent={vi.fn()} runs={[]}>主页动态</AgentProfile>;
   const { rerender } = render(page(current));
   fireEvent.click(screen.getByRole('tab', { name: '设置' }));
   await screen.findByRole('option', { name: /Lite/ });
@@ -345,7 +345,7 @@ it('编辑简介时同步其他设备的新模型并避免回写未修改的档�
   const fetcher = vi.fn(async (path: string, _options?: RequestInit) =>
     Response.json(path.startsWith('/api/models?') ? catalog : latest));
   vi.stubGlobal('fetch', fetcher);
-  const page = (data: Agent) => <AgentProfile agent={data} onAgent={vi.fn()} runs={[]}>主页动态</AgentProfile>;
+  const page = (data: Agent) => <AgentProfile onEvent={vi.fn()} agent={data} onAgent={vi.fn()} runs={[]}>主页动态</AgentProfile>;
   const { rerender } = render(page(current));
   fireEvent.click(screen.getByRole('tab', { name: '设置' }));
   await screen.findByRole('option', { name: /Lite/ });
@@ -387,7 +387,7 @@ it('展示 WSL 工具与待审批任务，编辑简介时只传工具绑定，�
     path === '/api/models?providerId=antigravity&wslDistro=Ubuntu-24.04'
       ? { adapterType: 'acp', providerId: 'antigravity', source: 'live_probe', models: [] } : current));
   vi.stubGlobal('fetch', fetcher);
-  const page = (finishedAt: string | null) => <AgentProfile agent={current} onAgent={vi.fn()}
+  const page = (finishedAt: string | null) => <AgentProfile onEvent={vi.fn()} agent={current} onAgent={vi.fn()}
     runs={[{ ...run, status: 'awaiting_approval', postId: 'p1', triggerCommentId: 'c1', finishedAt }]}>主页动态</AgentProfile>;
   const { rerender } = render(page(null));
   expect(screen.getByText('Antigravity · WSL Ubuntu-24.04')).toBeVisible();
@@ -543,7 +543,7 @@ it('切换仓库但分支同名时不复用原仓库的状态和差异', async (
 it('主页保留完整的工作目录，分页时注明统计范围', () => {
   const workspacePath = 'E:/项目/Z/每日简报';
   const current = agent({ adapterType: 'codex_cli', workspacePath, bio: '整理每日简报' });
-  const page = (hasMore: boolean) => <AgentProfile agent={current} runs={[]} onAgent={vi.fn()}
+  const page = (hasMore: boolean) => <AgentProfile onEvent={vi.fn()} agent={current} runs={[]} onAgent={vi.fn()}
     metrics={{ posts: 8, comments: 12, hasMore }}>主页动态</AgentProfile>;
   const { rerender } = render(page(true));
   expect(screen.getByTitle(workspacePath)).toHaveTextContent(workspacePath);
@@ -605,7 +605,7 @@ it('实时步骤变化不重复请求对话，执行结束才重新读取历史'
   const active: AgentRun = { ...run, status: 'running', currentStep: '检索中' };
   const fetcher = vi.fn(async (path: string) => Response.json(path.endsWith('/runs') ? [active] : [turn]));
   vi.stubGlobal('fetch', fetcher);
-  const page = (runs: AgentRun[]) => <AgentProfile agent={currentAgent} onAgent={vi.fn()} runs={runs}>
+  const page = (runs: AgentRun[]) => <AgentProfile onEvent={vi.fn()} agent={currentAgent} onAgent={vi.fn()} runs={runs}>
     主页动态
   </AgentProfile>;
   const { rerender } = render(page([active]));

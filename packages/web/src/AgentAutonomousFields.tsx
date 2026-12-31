@@ -157,7 +157,7 @@ export function AgentAutonomousFields({ value, onChange, archived }: {
           <textarea rows={3} value={value.sources} placeholder="https://example.com/feed.xml" spellCheck={false}
             onChange={e => onChange({ sources: e.target.value })} />
         </label>
-        <p className="muted mt-1">Z 已内置中英文公开来源，还可添加最多 20 个网址。</p>
+        <p className="muted mt-1">Atline 已内置中英文公开来源，还可添加最多 20 个网址。</p>
       </div>}
       <fieldset>
         <legend className="field">活跃时段（本地时间）</legend>

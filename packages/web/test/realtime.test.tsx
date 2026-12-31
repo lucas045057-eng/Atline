@@ -5,6 +5,8 @@ import { agent, makePost, settings as baseSettings, skill } from './fixtures';
 import { applyEvent, snapshot, indexRuns } from '../src/realtime';
 import { useEventStream } from '../src/useEventStream';
 import { useGarden } from '../src/useGarden';
+import { getNativeSkillsCache, requestNativeSkills } from '../src/providerCache';
+import { clearChatDraft, useChatDraft } from '../src/useChatDraft';
 
 const post = makePost();
 const run: AgentRun = {
@@ -38,21 +40,25 @@ it('keeps autonomous status separate for each Agent and independent of ordinary 
   expect(next.work).toBe(state.work);
 });
 
-it('streams autonomous status directly and revalidates on autonomous posts or global settings changes', async () => {
+function mockStream() {
   let stream: EventTarget;
   vi.stubGlobal('EventSource', class extends EventTarget {
     onopen?: () => void;
     constructor() { super(); stream = this; queueMicrotask(() => this.onopen?.()); }
     close() {}
   });
+  return (event: SseEvent) => act(() => {
+    stream.dispatchEvent(new MessageEvent(event.type, { data: JSON.stringify(event) }));
+  });
+}
+
+it('streams autonomous status directly and revalidates on autonomous posts or global settings changes', async () => {
+  const emit = mockStream();
   vi.stubGlobal('fetch', async (path: string) => Response.json(path === '/api/settings' ? settings
     : path === '/api/agents' ? [agent()] : path.startsWith('/api/feed') ? { items: [], nextCursor: null } : []));
   const view = { tab: 'all', agentId: 'a1' } as const;
   const { result } = renderHook(() => useGarden(view, false));
   await waitFor(() => expect(result.current.state?.view).toBe(view));
-  const emit = (event: SseEvent) => act(() => {
-    stream.dispatchEvent(new MessageEvent(event.type, { data: JSON.stringify(event) }));
-  });
   const initialRevision = result.current.autonomousRevision;
   emit({ type: 'autonomous.status', data: autonomous });
   expect(result.current.state?.autonomousByAgent?.a1).toEqual(autonomous);
@@ -62,6 +68,94 @@ it('streams autonomous status directly and revalidates on autonomous posts or gl
   expect(result.current.autonomousRevision).toBe(initialRevision + 1);
   emit({ type: 'settings.updated', data: { ...settings, autonomous: { ...settings.autonomous, paused: true } } });
   expect(result.current.autonomousRevision).toBe(initialRevision + 2);
+});
+
+it('removes a deleted Agent, their activity and selected posts while anonymizing surviving messages', () => {
+  const other = agent({ id: 'a2' });
+  const otherRun = { ...run, id: 'r2', agentId: other.id };
+  const comment: Comment = { ...post, id: 'c', postId: post.id, runId: null, isHidden: false, parentCommentId: null };
+  const kept = makePost({ comments: [comment], activeRuns: [run, otherRun] });
+  const state = [run, otherRun].reduce((current, data) => applyEvent(current, { type: 'run.status', data }), initial());
+  state.agents = [agent(), other];
+  state.posts = [kept, makePost({ id: 'remove' }), makePost({ id: 'other', authorAgent: other, authorAgentId: other.id })];
+  state.chat = { agent: agent(), turns: [], activeRuns: [], approvals: [] };
+  state.chats = state.agents.map(agent => ({ agent, lastTurn: null, activeRuns: [], pendingApprovals: 0, unreadOrPending: false }));
+  state.autonomousByAgent = { a1: autonomous, a2: { ...autonomous, agentId: other.id } };
+  state.lists = [{ id: 'l', name: '同事', description: '', agentIds: ['a1', 'a2'], pinOrder: 0, isPinned: true,
+    createdAt: post.createdAt, updatedAt: post.createdAt }];
+  state.skills = [{ ...skill, agentIds: ['a1', 'a2'] }];
+  state.initialNotifications = { items: [], unreadCount: 0, pendingApprovalCount: 0 };
+  const event: SseEvent = { type: 'agent.deleted', data: { id: 'a1', deletedPostIds: ['remove'] } };
+  const next = applyEvent(state, event);
+  expect(next.agents).toEqual([other]);
+  expect(next.chats).toEqual([state.chats[1]]);
+  expect(next.chat).toBeUndefined();
+  expect(next.work.map(item => item.agentId)).toEqual(['a2']);
+  expect(next.runs).toEqual({ r2: otherRun });
+  expect(next.runLogs).toEqual({ r2: otherRun.logTail });
+  expect(next.autonomousByAgent).toEqual({ a2: state.autonomousByAgent.a2 });
+  expect(next.lists[0]?.agentIds).toEqual(['a2']);
+  expect(next.skills[0]?.agentIds).toEqual(['a2']);
+  expect(next.initialNotifications).toBeUndefined();
+  const deleted = { authorType: 'agent', authorAgentId: null, authorAgent: null };
+  expect(next.posts).toMatchObject([
+    { ...deleted, id: post.id, comments: [deleted], activeRuns: [otherRun] },
+    { id: 'other', authorAgent: other, authorAgentId: other.id },
+  ]);
+  expect(applyEvent(next, event)).toEqual(next);
+  expect(state.posts[0]?.comments[0]?.authorAgentId).toBe('a1');
+  expect(state.runLogs.r1).toBe(run.logTail);
+});
+
+it('evicts drafts and native skills and refreshes dependent pages on a streamed deletion', async () => {
+  const emit = mockStream();
+  let finish!: (response: Response) => void;
+  vi.stubGlobal('fetch', async (path: string) => path.endsWith('/native-skills')
+    ? new Promise<Response>(resolve => { finish = resolve; })
+    : Response.json(path === '/api/settings' ? settings : path === '/api/agents' ? [agent()]
+      : path.startsWith('/api/feed') ? { items: [], nextCursor: null } : []));
+  const view = { tab: 'all' } as const;
+  const { result } = renderHook(() => useGarden(view, false));
+  await waitFor(() => expect(result.current.state?.view).toBe(view));
+  const before = result.current;
+  const draft = renderHook(() => useChatDraft('a1'));
+  act(() => draft.result.current.update({ body: '草稿', uploading: 1 }));
+  const loading = requestNativeSkills(agent());
+  expect(getNativeSkillsCache().has('a1')).toBe(true);
+  emit({ type: 'agent.deleted', data: { id: 'a1' } });
+  expect(result.current.state?.agents).toEqual([]);
+  for (const key of ['notificationsRevision', 'bookmarksRevision', 'profileRevision', 'autonomousRevision'] as const) {
+    expect(result.current[key]).toBe(before[key] + 1);
+  }
+  expect(draft.result.current.state.body).toBe('');
+  act(() => draft.result.current.update({ body: '延迟返回', uploading: 0 }));
+  expect(localStorage.getItem('z:chat-draft:a1')).toBeNull();
+  finish(Response.json({ agentId: 'a1', syntax: 'dollar', skills: [] }));
+  await loading;
+  expect(getNativeSkillsCache().has('a1')).toBe(false);
+});
+
+it('clears memory-only drafts when local storage is unavailable', () => {
+  vi.stubGlobal('localStorage', undefined);
+  const draft = renderHook(() => useChatDraft('a1'));
+  act(() => draft.result.current.update({ body: '私聊草稿' }));
+  draft.unmount();
+  clearChatDraft('a1');
+  const reopened = renderHook(() => useChatDraft('a1'));
+  expect(reopened.result.current.state.body).toBe('');
+  act(() => clearChatDraft('a1'));
+});
+
+it('loads the remaining garden when the selected chat no longer exists', async () => {
+  mockStream();
+  vi.stubGlobal('fetch', async (path: string) => path.endsWith('/chat') ? Response.json({}, { status: 404 })
+    : Response.json(path === '/api/settings' ? settings : path === '/api/agents' ? [agent()] : []));
+  const view = { tab: 'all', chat: { agentId: 'a1' } } as const;
+  const { result } = renderHook(() => useGarden(view, false));
+  await waitFor(() => expect(result.current.state?.view).toBe(view));
+  expect(result.current.error).toBe('');
+  expect(result.current.state?.chat).toBeUndefined();
+  expect(result.current.state?.agents).toEqual([]);
 });
 
 it('replaces the curated skills on every skills.updated event', () => {

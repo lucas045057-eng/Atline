@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Copy, X } from 'lucide-react';
+import { Bot, Check, Copy, X } from 'lucide-react';
 import { inferProviderId, type AdapterType, type ProviderId, type PublicAdapterConfig, type RuntimeStatus } from '@z/shared';
 
-const toolNames: Record<ProviderId, string> = {
+export const toolNames: Record<ProviderId, string> = {
   claude_code: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity',
   kimi_code: 'Kimi Code', codebuddy: 'CodeBuddy', pi: 'Pi',
 };
@@ -21,7 +21,7 @@ export function agentToolLabel(agent: { adapterType: AdapterType; adapterConfig?
 export function Brand() {
   return <span className="brand">
     <img src="/app-icon.svg" alt="" width="38" height="38" />
-    <span className="sr-only">Z</span>
+    <span className="sr-only">Atline</span>
   </span>;
 }
 
@@ -109,6 +109,14 @@ export function Avatar({ avatar, size = 40 }: { avatar: string; size?: number })
     {/^\/icons\/[\w-]+\.svg$/.test(avatar) ? <img src={avatar} alt="" className="avatar-brand" />
       : /^\/api\/uploads\/[\w-]+$|^https?:\/\//i.test(avatar) ? <img src={avatar} alt="" referrerPolicy="no-referrer" />
       : Array.from(avatar).slice(0, 5).join('')}
+  </span>;
+}
+
+export const DELETED_AGENT_NAME = '已删除的 Agent';
+
+export function DeletedAgentAvatar({ size = 40 }: { size?: number }) {
+  return <span className="avatar muted" style={{ width: size, height: size }} role="img" aria-label={DELETED_AGENT_NAME}>
+    <Bot size={Math.round(size * .54)} aria-hidden="true" />
   </span>;
 }
 

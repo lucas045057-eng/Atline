@@ -30,6 +30,8 @@ const url = '/api/skills';
 const inspect = (path: string) => server.app.inject({ method: 'POST', url: url + '/inspect-path', payload: { path } });
 const create = (payload: object) => server.app.inject({ method: 'POST', url, payload });
 const patch = (id: string, payload: object) => server.app.inject({ method: 'PATCH', url: url + '/' + id, payload });
+const addSkillAgent = (displayName: string, skillIds: string[] = []) =>
+  server.services.agents.create({ displayName, adapterType: 'codex_cli', workspacePath: dir, skillIds }).agent.id;
 
 it('creates unique inline slugs, rejects conflicting edits and broadcasts the current list', async () => {
   const { app, services: { sse } } = server;
@@ -54,6 +56,87 @@ it('creates unique inline slugs, rejects conflicting edits and broadcasts the cu
   expect((await remove()).statusCode).toBe(404);
   expect((await patch(custom.id, changes)).statusCode).toBe(404);
   expect((await app.inject(url)).json()).toMatchObject([{ slug: 'review-pr-2' }, first]);
+});
+
+it('deduplicates agentIds on skill creation and keeps bindings when a patch omits them', async () => {
+  const { agents, skills, sse } = server.services;
+  const first = addSkillAgent('Jun');
+  const archived = addSkillAgent('Lin');
+  agents.setLifecycle(archived, 'archived');
+  const events = vi.spyOn(sse, 'broadcast');
+  const response = await create({ name: '指南', content: '规则', agentIds: [first, archived, first] });
+  expect(response.statusCode).toBe(201);
+  const skill = SkillSchema.parse(response.json());
+  expect(skill.agentIds).toEqual([first, archived]);
+  expect(events).toHaveBeenCalledTimes(3);
+  expect(events).toHaveBeenCalledWith({ type: 'skills.updated', data: [skill] });
+  for (const id of [first, archived]) {
+    expect(agents.get(id).skillIds).toEqual([skill.id]);
+    expect(events).toHaveBeenCalledWith({ type: 'agent.updated', data: agents.get(id) });
+  }
+
+  events.mockClear();
+  const updated = await patch(skill.id, { description: '简介' });
+  expect(updated.json()).toMatchObject({ description: '简介', agentIds: [first, archived] });
+  expect(events).toHaveBeenCalledExactlyOnceWith({ type: 'skills.updated', data: skills.list() });
+});
+
+it('changes only requested bindings, preserving skill order and notifying only affected agents', async () => {
+  const { db, services: { agents, skills, sse } } = server;
+  const target = skills.create({ name: 'A', content: '一' }).id;
+  const other = skills.create({ name: 'B', content: '二' }).id;
+  const kept = addSkillAgent('Jun', [target, other]);
+  const removed = addSkillAgent('Lin', [other, target]);
+  const added = addSkillAgent('May', [other]);
+  const binding = () => db.prepare('SELECT added_at FROM agent_skills WHERE agent_id=? AND skill_id=?').get(kept, target);
+  const before = binding();
+  const events = vi.spyOn(sse, 'broadcast');
+  const response = await patch(target, { agentIds: [added, kept, added] });
+  expect(response.statusCode).toBe(200);
+  expect(response.json().agentIds).toEqual([kept, added]);
+  expect(binding()).toEqual(before);
+  expect(agents.get(kept).skillIds).toEqual([target, other]);
+  expect(agents.get(removed).skillIds).toEqual([other]);
+  expect(agents.get(added).skillIds).toEqual([other, target]);
+  expect(events).toHaveBeenCalledTimes(3);
+  expect(events).toHaveBeenCalledWith({ type: 'skills.updated', data: skills.list() });
+  for (const id of [removed, added]) expect(events).toHaveBeenCalledWith({ type: 'agent.updated', data: agents.get(id) });
+
+  events.mockClear();
+  expect((await patch(target, { agentIds: [] })).json().agentIds).toEqual([]);
+  expect(agents.get(kept).skillIds).toEqual([other]);
+  expect(agents.get(added).skillIds).toEqual([other]);
+  expect(events).toHaveBeenCalledTimes(3);
+  expect(events).toHaveBeenCalledWith({ type: 'skills.updated', data: skills.list() });
+  for (const id of [kept, added]) expect(events).toHaveBeenCalledWith({ type: 'agent.updated', data: agents.get(id) });
+});
+
+it('rejects unknown agents before creating a skill or publishing any changes', async () => {
+  const { agents, skills, sse } = server.services;
+  const id = addSkillAgent('Jun');
+  const events = vi.spyOn(sse, 'broadcast');
+  const response = await create({ name: '指南', content: '规则', agentIds: [id, 'missing'] });
+  expect(response.statusCode).toBe(400);
+  expect(response.json().error).toBe('包含不存在的 Agent');
+  expect(skills.list()).toEqual([]);
+  expect(agents.get(id).skillIds).toEqual([]);
+  expect(events).not.toHaveBeenCalled();
+});
+
+it('keeps both skill fields and existing bindings when a patch includes an unknown agent', async () => {
+  const { agents, skills, sse } = server.services;
+  const id = skills.create({ name: '指南', content: '原文' }).id;
+  const bound = addSkillAgent('Jun', [id]);
+  const other = addSkillAgent('Lin');
+  const before = skills.get(id);
+  const events = vi.spyOn(sse, 'broadcast');
+  const response = await patch(id, { content: '改写', agentIds: [other, 'missing'] });
+  expect(response.statusCode).toBe(400);
+  expect(response.json().error).toBe('包含不存在的 Agent');
+  expect(skills.get(id)).toEqual(before);
+  expect(agents.get(bound).skillIds).toEqual([id]);
+  expect(agents.get(other).skillIds).toEqual([]);
+  expect(events).not.toHaveBeenCalled();
 });
 
 it('previews a file or folder without importing it and limits only the preview to 200,000 characters', async () => {
@@ -130,7 +213,10 @@ it('rereads linked skills, fails before launching on missing sources and can swi
   expect(skills.resolveGroups(agent, '', true).equipped).toMatchObject([{ content: copy.content }]);
   expect((await patch(skill.id, { sourceMode: 'linked', sourcePath })).statusCode).toBe(400);
   writeFileSync(sourcePath, '恢复');
-  expect((await patch(skill.id, { sourceMode: 'linked', sourcePath })).json()).toMatchObject({ sourcePath, content: '' });
+  const relinked = await patch(skill.id, { sourceMode: 'linked', sourcePath: dir });
+  expect(relinked.statusCode).toBe(200);
+  expect(relinked.json()).toMatchObject({ sourceMode: 'linked', sourcePath, content: '' });
+  expect(skills.get(skill.id)).toEqual(relinked.json());
   expect(skills.resolveGroups(agent, '', true).equipped).toMatchObject([{ content: '恢复' }]);
 });
 
@@ -154,14 +240,22 @@ it('allows paired LAN clients to manage inline skills but blocks local file insp
   expect((await lan('POST', '', { name: '关联', sourceMode: 'linked' })).statusCode).toBe(403);
   const response = await lan('POST', '', { name: '副本', content: '可编辑' });
   expect(response.statusCode).toBe(201);
-  const path = '/' + SkillSchema.parse(response.json()).id;
+  const skill = SkillSchema.parse(response.json());
+  const path = '/' + skill.id;
+  const id = addSkillAgent('Jun');
   expect((await lan('PATCH', path, { sourceMode: 'linked', sourcePath })).statusCode).toBe(403);
+  expect(skills.get(skill.id)).toEqual(skill);
+  const bound = await lan('PATCH', path, { agentIds: [id] });
+  expect(bound.statusCode).toBe(200);
+  expect(bound.json().agentIds).toEqual([id]);
+  expect(server.services.agents.get(id).skillIds).toEqual([skill.id]);
   expect((await lan('PATCH', '/' + linked.id, { sourceMode: 'linked' })).statusCode).toBe(403);
   expect((await lan('PATCH', '/' + linked.id, { sourcePath })).statusCode).toBe(403);
   expect((await lan('PATCH', '/' + linked.id, { sourceMode: 'linked', sourcePath: null })).statusCode).toBe(403);
   expect((await lan('PATCH', '/' + linked.id, { sourceMode: 'inline', content: '替换' })).statusCode).toBe(403);
   expect((await lan('PATCH', '/' + linked.id, { description: '可编辑' })).statusCode).toBe(200);
-  expect(skills.get(linked.id).sourcePath).toBe(sourcePath);
+  expect((await lan('PATCH', '/' + linked.id, { agentIds: [id] })).statusCode).toBe(200);
+  expect(skills.get(linked.id)).toMatchObject({ sourcePath, agentIds: [id] });
   expect((await lan('PATCH', path, { content: '已编辑' })).statusCode).toBe(200);
   expect((await lan('GET', '')).json()).toMatchObject([{ content: '已编辑' }, { id: linked.id, content: '' }]);
   expect((await lan('DELETE', path)).json()).toEqual({ ok: true });

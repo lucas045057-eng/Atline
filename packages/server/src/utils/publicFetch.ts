@@ -76,7 +76,7 @@ function pinnedRequest(url: URL, address: string, signal: AbortSignal, query: Qu
   return new Promise<Response>((resolve, reject) => {
     const req = transport.request({ hostname: address, port: url.port || undefined, path: url.pathname + url.search,
       method: query.method ?? 'GET', signal, agent, servername: isIP(hostname) ? '' : hostname,
-      headers: { Host: url.host, 'User-Agent': 'Z-Discovery/1.0', 'Accept-Encoding': 'identity', ...query.headers },
+      headers: { Host: url.host, 'User-Agent': 'Atline-Discovery/1.0', 'Accept-Encoding': 'identity', ...query.headers },
     }, response => {
       const status = response.statusCode ?? 500;
       if (status < 200 || status > 599) {

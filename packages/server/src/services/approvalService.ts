@@ -64,6 +64,10 @@ export class ApprovalService {
     return approvalFromRow(row!);
   }
 
+  rejectDeleted(approvalIds: string[]) {
+    for (const id of approvalIds) this.waiters.get(id)?.('rejected');
+  }
+
   private waitForDecision(approvalId: string, signal: AbortSignal): Promise<Decision> {
     if (this.waiters.has(approvalId)) throw new Error('此审批已在等待决定');
     const row = this.db.prepare('SELECT status FROM approval_requests WHERE id=?').get(approvalId);

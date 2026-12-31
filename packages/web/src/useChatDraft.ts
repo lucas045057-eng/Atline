@@ -50,14 +50,23 @@ function restore(raw: string | null) {
 
 const active = new Map<string, ReturnType<typeof createDraft>>();
 
+export function clearChatDraft(agentId: string) {
+  const key = prefix + agentId;
+  try { localStorage.removeItem(key); } catch { /* Storage may be disabled in this browser. */ }
+  active.get(key)?.clear();
+  active.delete(key);
+}
+
 function createDraft(key: string) {
   const listeners = new Set<() => void>();
-  let state: Draft = { body: '', files: [], uploading: 0, sending: false, error: '', revision: 0 };
+  const initial: Draft = { body: '', files: [], uploading: 0, sending: false, error: '', revision: 0 };
+  let state = initial;
+  let cleared = false;
   let raw: string | null = null;
   let memoryOnly = false;
 
   function snapshot() {
-    if (!memoryOnly) {
+    if (!cleared && !memoryOnly) {
       try {
         const value = localStorage.getItem(key);
         if (value !== raw) {
@@ -70,11 +79,11 @@ function createDraft(key: string) {
   }
 
   function release() {
-    if (!listeners.size && !state.sending && !state.uploading && !memoryOnly) active.delete(key);
+    if (!cleared && !listeners.size && !state.sending && !state.uploading && !memoryOnly) active.delete(key);
   }
 
   function subscribe(listener: () => void) {
-    active.set(key, store);
+    if (!cleared) active.set(key, store);
     listeners.add(listener);
     window.addEventListener('storage', listener);
     window.addEventListener('pageshow', listener);
@@ -87,6 +96,7 @@ function createDraft(key: string) {
   }
 
   function update(edit: Partial<Draft> | ((current: Draft) => Partial<Draft>)) {
+    if (cleared) return;
     const current = snapshot();
     state = { ...current, ...(typeof edit === 'function' ? edit(current) : edit) };
     if (state.body !== current.body || state.files !== current.files) {
@@ -103,7 +113,13 @@ function createDraft(key: string) {
     release();
   }
 
-  const store = { subscribe, snapshot, update };
+  function clear() {
+    cleared = true;
+    state = { ...initial, revision: state.revision + 1 };
+    listeners.forEach(listener => listener());
+  }
+
+  const store = { subscribe, snapshot, update, clear };
   return store;
 }
 

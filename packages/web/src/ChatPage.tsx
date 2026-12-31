@@ -434,7 +434,7 @@ function ChatComposer({ agent, skills, onEvent, onSent }: {
     nativeSkills: native.skills, onRefreshNativeSkills: native.refresh, loading: native.loading,
   });
   const invocation = picker.nativeInvoked
-    ? (picker.invoked ? '将调用 Z 技能 ' + picker.invoked + ' · 原生技能 ' : '将调用原生技能 ') + picker.nativeInvoked
+    ? (picker.invoked ? '将调用 Atline 技能 ' + picker.invoked + ' · 原生技能 ' : '将调用原生技能 ') + picker.nativeInvoked
     : picker.invoked && '将调用 ' + picker.invoked;
   const { files, upload, uploading, previews, uploadButton } = useComposerFiles(
     disabled, error => draft.update({ error }), draft);
@@ -547,7 +547,15 @@ export function ChatPage({ agentId, agents, chats, detail, skills = [], onEvent,
         action={<button type="button" onClick={start}>{chats.length ? '新聊天' : '接入 Agent'}</button>}>
         {chats.length ? '选择已有的对话，或与 Agent 开始新聊天。' : '接入一个 Agent，开始你的第一次私聊。'}
       </EmptyState>
-    </div> : detail?.agent.id !== agentId ? <p className="loading" role="status">正在读取私聊…</p>
+    </div> : !agents.some(agent => agent.id === agentId) ? (
+      <section className="chat-conversation items-center justify-center gap-3">
+        <h2>该 Agent 已删除</h2>
+        <div className="flex gap-3">
+          <Link className="btn" href="/chat">返回私聊</Link>
+          <Link className="btn" href="/lists">前往通讯录</Link>
+        </div>
+      </section>
+    ) : detail?.agent.id !== agentId ? <p className="loading" role="status">正在读取私聊…</p>
       : <Conversation key={agentId} detail={detail} agents={agents} skills={skills} onEvent={onEvent}
           unreadRunId={chats.find(chat => chat.agent.id === agentId)?.unreadRunId} />}
     {choosing && <NewChatDialog chats={chats} onClose={() => setChoosing(false)} onCreate={onCreate} />}

@@ -4,7 +4,7 @@ import { isNoUpdateResponse, type AdapterType, type Agent, type AgentRun, type A
 import type { AdapterRunResult, AgentAdapter } from '../adapters/agentAdapter.js';
 import { promptRevision, type PromptState } from '../adapters/cliInput.js';
 import { transaction } from '../db/database.js';
-import type { McpServer, ScheduledDraft } from '../mcp/server.js';
+import type { McpRevokeResult, McpServer } from '../mcp/server.js';
 import { HttpError } from '../utils/errors.js';
 import { mergeEvidence } from '../utils/evidence.js';
 import { snapshotGit, collectGitEvidence } from '../utils/gitEvidence.js';
@@ -21,6 +21,7 @@ import { runLog } from './runLog.js';
 import { insertQueuedRun, isDirectMessageRun, isWorkspaceChanging, recordTurn, type QueuedRunInput } from './runQueue.js';
 import type { SkillService } from './skillService.js';
 import type { SseHub } from './sseHub.js';
+import type { UploadService } from './uploadService.js';
 import type { WorktreeService } from './worktreeService.js';
 
 const structuredPlan = z.object({ needsApproval: PlanSchema, replyText: z.string().optional() });
@@ -54,6 +55,7 @@ export class RunOrchestrator {
     private readonly worktrees: WorktreeService, private readonly skills: SkillService,
     private readonly nativeSkills: NativeSkillService,
     private readonly onUserActivity?: (agentId: string) => void,
+    private readonly uploads?: UploadService,
   ) {}
 
   start() {
@@ -91,8 +93,12 @@ export class RunOrchestrator {
     this.wake();
   }
 
+  isRollingOver(agentId: string): boolean {
+    return this.rollovers.has(agentId);
+  }
+
   assertSegmentReady(agentId: string) {
-    if (this.rollovers.has(agentId)) throw new HttpError(409, '对话正在切段，请稍后重试');
+    if (this.isRollingOver(agentId)) throw new HttpError(409, '对话正在切段，请稍后重试');
   }
 
   wake() {
@@ -103,7 +109,7 @@ export class RunOrchestrator {
         GROUP BY agent_id ORDER BY min(rowid)`).all();
       for (const row of queued) {
         const id = String(row.agent_id);
-        if (!this.active.has(id) && !this.rollovers.has(id)) this.startNext(id);
+        if (!this.active.has(id) && !this.rollovers.has(id) && !isWorkspaceChanging(this.db, id)) this.startNext(id);
       }
     });
   }
@@ -192,6 +198,8 @@ export class RunOrchestrator {
     const updates = ephemeralSession ? [] : pendingUpdates(this.db, run.agentId, 10);
     let status: RunStatus = 'failed';
     let error: string | null = null;
+    let mcpResult: McpRevokeResult | undefined;
+    let published = false;
     try {
       const agent = this.agents.get(run.agentId);
       if (agent.lifecycleStatus === 'archived') {
@@ -231,9 +239,8 @@ export class RunOrchestrator {
       signal.throwIfAborted();
       const adapter = this.adapters[agent.adapterType];
       const mcp = !wslDistro && agent.adapterType !== 'pi_rpc'
-        ? this.mcp.open(run, signal) : undefined;
+        ? this.mcp.open(run, signal, gitCwd ?? undefined) : undefined;
       let result: AdapterRunResult;
-      let draft: ScheduledDraft | undefined;
       const previous = ephemeralSession ? null : this.db.prepare('SELECT prompt_state_json FROM agents WHERE id=?').get(agent.id);
       const promptState: PromptState | undefined = previous?.prompt_state_json ? JSON.parse(String(previous.prompt_state_json)) : undefined;
       let sessionRef = runtime.sessionRef;
@@ -277,12 +284,13 @@ export class RunOrchestrator {
           attachments: resolved, documents, skills,
         });
       } finally {
-        if (mcp) draft = this.mcp.revoke(mcp.token);
+        if (mcp) mcpResult = this.mcp.revoke(mcp.token);
       }
       Object.assign(usage, result.usage);
       respond(result.replyText);
       signal.throwIfAborted();
       if (result.sessionRef !== undefined) onSessionRef(result.sessionRef);
+      const draft = mcpResult?.draft;
       if (ephemeralSession && isNoUpdateResponse(result.replyText)) {
         if (draft && this.approvals.forRun(run.id)?.postId === draft.postId) {
           this.feed.finishScheduledApproval(agent.id, draft.postId);
@@ -297,59 +305,94 @@ export class RunOrchestrator {
         signal.throwIfAborted();
         result.evidence = mergeEvidence(result.evidence, git);
       }
-      status = this.publish(agent, run, result, draft);
+      status = this.publish(agent, run, result, mcpResult);
+      published = true;
       if (!ephemeralSession && sessionRef) accepted = { ...promptRevision({ agent, skills, permissionMode, mcp }), sessionRef };
     } catch (err) {
       if (signal.aborted) status = 'cancelled';
       else error = err instanceof Error ? err.message : String(err);
     } finally {
       log.close();
+      if (!published && this.uploads) {
+        const orphanIds = [...(mcpResult?.draft?.attachmentIds ?? []), ...(mcpResult?.attachmentIds ?? [])];
+        if (orphanIds.length) await this.uploads.deleteUnclaimed(orphanIds).catch(() => {});
+      }
       this.finish(run, status, error, { ...usage, toolCalls, firstResponseMs, durationMs: elapsed() },
         updates.map(update => update.id), accepted);
     }
   }
 
-  private publish(agent: Agent, run: AgentRun, result: AdapterRunResult, draft?: ScheduledDraft): RunStatus {
+  private publish(agent: Agent, run: AgentRun, result: AdapterRunResult, mcpResult?: McpRevokeResult): RunStatus {
+    const draft = mcpResult?.draft;
+    const publishedPostId = mcpResult?.publishedPostId;
+    const publishedCommentId = mcpResult?.publishedCommentId;
+    const attachmentIds = [...new Set([...(draft?.attachmentIds ?? []), ...(mcpResult?.attachmentIds ?? [])])];
+    const stagedAttachments = attachmentIds.length ? attachmentIds : undefined;
     let approval = this.approvals.forRun(run.id);
     const plan = draft?.approval?.plan ?? result.needsApproval;
     const direct = isDirectMessageRun(run);
     const update = draft?.update?.body;
     const reply = result.replyText.trim();
-    const body = (direct ? reply || update : update || reply) || plan?.planSummary || approval?.planSummary;
-    if (!body) throw new Error('Agent 未返回正文');
     const evidence = result.evidence;
     if (direct) {
+      const body = (reply || update) || plan?.planSummary || approval?.planSummary || '';
+      if (!body && !attachmentIds.length) throw new Error('Agent 未返回正文');
       const merged = mergeEvidence(draft?.update?.evidence, evidence);
       const meta = Object.keys(merged).length ? { ...result.meta, evidence: merged } : result.meta;
-      const turn = recordTurn(this.db, agent, 'assistant', body, run.id, [], meta);
+      const turn = transaction(this.db, () =>
+        recordTurn(this.db, agent, 'assistant', body, run.id, { attachmentIds: stagedAttachments }, meta));
       this.sse.broadcast({ type: 'turn.created', data: turn });
       if (plan && approval?.status !== 'pending') {
         approval = this.approvals.create(run, null, null, plan, draft?.approval?.id);
       }
       return approval?.status === 'pending' ? 'awaiting_approval' : 'succeeded';
     }
-    let postId = run.postId ?? approval?.postId;
+    let postId: string | null = run.postId ?? publishedPostId ?? approval?.postId ?? null;
     let commentId: string | null = null;
+    let body = (update || reply) || plan?.planSummary || approval?.planSummary || '';
+    let publishedAttachments: Attachment[] = [];
     if (draft && postId === draft.postId) {
-      this.feed.finishScheduledApproval(agent.id, postId, {
-        ...draft.update, body, evidence: mergeEvidence(draft.update?.evidence, evidence),
+      if (!body && !attachmentIds.length) throw new Error('Agent 未返回正文');
+      const finished = this.feed.finishScheduledApproval(agent.id, postId, {
+        ...draft.update, body, attachmentIds: stagedAttachments, evidence: mergeEvidence(draft.update?.evidence, evidence),
       });
+      publishedAttachments = finished.attachments;
+    } else if (run.postId && publishedCommentId) {
+      const updated = this.feed.updateAgentComment(agent.id, publishedCommentId, {
+        body: reply || undefined, evidence, attachmentIds: stagedAttachments,
+      });
+      postId = run.postId;
+      commentId = updated.id;
+      body = updated.body;
+      publishedAttachments = updated.attachments;
+    } else if (!run.postId && publishedPostId) {
+      const updated = this.feed.updateAgentPost(agent.id, publishedPostId, {
+        evidence, attachmentIds: stagedAttachments,
+      });
+      postId = updated.id;
+      body = updated.body;
+      publishedAttachments = updated.attachments;
     } else if (postId) {
+      if (!body && !attachmentIds.length) throw new Error('Agent 未返回正文');
       const comment = this.feed.createAgentComment(agent.id, postId, {
-        body, evidence, runId: run.id, parentCommentId: run.triggerCommentId,
+        body, evidence, attachmentIds: stagedAttachments, runId: run.id, parentCommentId: run.triggerCommentId,
       });
       commentId = comment.id;
+      publishedAttachments = comment.attachments;
     } else {
+      if (!body && !attachmentIds.length) throw new Error('Agent 未返回正文');
       const source = run.triggerType === 'progress_report' ? 'progress_report' : 'cron';
-      postId = this.feed.createAgentPost(agent.id, {
-        ...draft?.update, body, evidence: mergeEvidence(draft?.update?.evidence, evidence), source,
-      }, draft?.postId).id;
+      const created = this.feed.createAgentPost(agent.id, {
+        ...draft?.update, body, attachmentIds: stagedAttachments, evidence: mergeEvidence(draft?.update?.evidence, evidence), source,
+      }, draft?.postId);
+      postId = created.id;
+      publishedAttachments = created.attachments;
     }
     if (run.triggerType === 'cron' || run.triggerType === 'cron_catch_up') {
       recordBackground(this.db, 'cron', agent.id, run.id, postId, body, mergeEvidence(draft?.update?.evidence, evidence));
     }
     if (!run.postId) this.db.prepare('UPDATE agent_runs SET post_id=? WHERE id=?').run(postId, run.id);
-    const turn = recordTurn(this.db, agent, 'assistant', body, run.id, [], result.meta);
+    const turn = recordTurn(this.db, agent, 'assistant', body, run.id, publishedAttachments, result.meta);
     this.sse.broadcast({ type: 'turn.created', data: turn });
     if (!approval && plan) {
       approval = this.approvals.create(run, postId, commentId, plan, draft?.approval?.id);
@@ -394,6 +437,18 @@ export class RunOrchestrator {
       WHERE agent_id=? AND status='queued' AND (? IS NULL OR id=?) RETURNING *`)
       .all(new Date().toISOString(), agentId, runId ?? null, runId ?? null);
     for (const row of rows) this.sse.broadcast({ type: 'run.status', data: runFromRow(row) });
+  }
+
+  onThreadsDeleted(approvalIds: string[], runIds: string[]) {
+    // Release approval listeners before aborting: their rows have already cascaded away.
+    this.approvals.rejectDeleted(approvalIds);
+    const runs = this.db.prepare('SELECT * FROM agent_runs WHERE id IN (SELECT value FROM json_each(?))');
+    for (const row of runs.all(JSON.stringify(runIds))) {
+      const run = runFromRow(row);
+      const current = this.active.get(run.agentId);
+      if (current?.id === run.id) current.controller.abort();
+      else this.broadcastStatus(run);
+    }
   }
 
   async stopRun(id: string) {

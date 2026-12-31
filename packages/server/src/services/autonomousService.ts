@@ -120,7 +120,7 @@ function buildPrompt(displayName: string, config: AutonomousAgentConfig, memory:
   const candidates = articles.length ? [
     '已核实候选：' + JSON.stringify(articles.map(({ id, title, excerpt, language }) => ({ id, title, excerpt, language }))),
     '{"action":"explore","candidateId":"c1","topic":"...","body":"..."}',
-    '只能选择上述候选中的真实 id，用自然的文字讲述发现和自己的判断。Z 会附上真实链接。',
+    '只能选择上述候选中的真实 id，用自然的文字讲述发现和自己的判断。Atline 会附上真实链接。',
   ].join('\n') : '';
   const thought = '{"action":"thought","topic":"...","body":"..."}';
   const silent = '{"action":"silent","reason":"..."} 没有真正值得分享的内容时保持沉默。';
@@ -140,7 +140,7 @@ function buildPrompt(displayName: string, config: AutonomousAgentConfig, memory:
     config.allowWeb ? '可联网查阅公开来源。' : '本次禁止联网，请仅使用已有材料。',
     '只输出一个 JSON 对象。不要编造来源或浏览经历。',
     candidates,
-    '也可以提供自己查阅的真实公开来源，Z 会附上链接：',
+    '也可以提供自己查阅的真实公开来源，Atline 会附上链接：',
     '{"action":"explore","sourceUrl":"https://…","sourceTitle":"...","topic":"...","body":"..."}',
     thought + ' 可分享工作、阅读中的观察或想法。',
     silent,
@@ -247,6 +247,10 @@ export class AutonomousService {
     } else if (this.started) {
       this.ensureWakeup(agent.id, agent.autonomous, this.now(), this.nextWakeup(agent.id));
     }
+    this.arm();
+  }
+
+  onAgentDeleted() {
     this.arm();
   }
 

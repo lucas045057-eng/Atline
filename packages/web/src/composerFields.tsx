@@ -151,7 +151,7 @@ export function SkillSuggestions({ listId, skills, nativeSkills, selected, onSel
       </span>
     </button>)}
     {skills.length > 0 && <div className="skill-group-heading">
-      <span>Z 技能包</span>{!nativeSkills.length && refresh}
+      <span>Atline 技能包</span>{!nativeSkills.length && refresh}
     </div>}
     {skills.map((skill, i) => <button type="button" tabIndex={-1} key={skill.id} id={listId + (nativeSkills.length + i)}
       role="option" aria-selected={nativeSkills.length + i === selected} onMouseDown={e => e.preventDefault()} onClick={() => onSelect(skill)}>

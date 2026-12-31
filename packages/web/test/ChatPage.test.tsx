@@ -66,6 +66,20 @@ function show(changes: Partial<ChatDetail> = {}) {
 const tab = (name: RegExp) => screen.getByRole('tab', { name });
 const handoff: ConversationTurn = { ...turn, role: 'system', content: '# 上次进展', meta: { rollover: true } };
 
+it('shows a way back after the selected agent is deleted, even when the directory becomes empty', () => {
+  const { props, rerender } = show();
+  rerender(<ChatPage {...props} detail={undefined} />);
+  expect(screen.getByText('正在读取私聊…')).toBeVisible();
+  for (const remaining of [chats.slice(1), []]) {
+    rerender(<ChatPage {...props} agents={remaining.map(chat => chat.agent)} chats={remaining} detail={undefined} />);
+    expect(screen.getByText('该 Agent 已删除')).toBeVisible();
+    expect(screen.getByRole('link', { name: '返回私聊' })).toHaveAttribute('href', '/chat');
+    expect(screen.getByRole('link', { name: '前往通讯录' })).toHaveAttribute('href', '/lists');
+    expect(screen.queryByText('正在读取私聊…')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  }
+});
+
 it('moves selection and focus together, wraps, and resets views per agent', async () => {
   const { user, rerender, props } = show({ turns: [handoff, { ...turn, id: 'photo', attachments: [photo] }] });
   expect(screen.getByRole('tablist', { name: '私聊视图' })).toBeVisible();

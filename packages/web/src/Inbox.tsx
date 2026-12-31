@@ -4,7 +4,7 @@ import type { Agent, HumanProfile, SseEvent } from '@z/shared';
 import { api, errorText } from './api';
 import { Markdown } from './Markdown';
 import { Link } from './navigation';
-import { Avatar, Timestamp } from './ui';
+import { Avatar, DELETED_AGENT_NAME, DeletedAgentAvatar, Timestamp } from './ui';
 import './moment.css';
 import './inbox.css';
 
@@ -90,17 +90,19 @@ export function InboxPreview({ body, agents, attachment }: { body: string; agent
 
 export function InboxRow({ agents, author: snapshot, createdAt, tag, unread, href, children, action }: {
   agents: Agent[]; author: HumanProfile | Agent | null; createdAt: string; tag: string; unread?: ReactNode;
-  href: string; children: ReactNode; action?: ReactNode;
+  href?: string; children: ReactNode; action?: ReactNode;
 }) {
   const author = snapshot && 'id' in snapshot ? agents.find(agent => agent.id === snapshot.id) ?? snapshot : snapshot;
-  const source = href.startsWith('/chat/') ? '查看私聊' : href.startsWith('/agents/') ? '查看主页'
-    : href.includes('#comment-') ? '查看评论' : '查看动态';
+  const source = href?.startsWith('/chat/') ? author && '查看私聊'
+    : href?.startsWith('/agents/') ? author && '查看主页'
+    : href?.includes('#comment-') ? '查看评论' : '查看动态';
+  const link = href && source && <Link href={href}>{source}<ArrowUpRight size={15} /></Link>;
   return <article className="inbox-row">
     <header>
-      <Avatar avatar={author?.avatar ?? '🌱'} />
+      {author ? <Avatar avatar={author.avatar} /> : <DeletedAgentAvatar size={36} />}
       <div>
         <div className="inbox-byline">
-          <strong className="truncate">{author?.displayName ?? 'Agent'}</strong>
+          <strong className="truncate">{author?.displayName ?? DELETED_AGENT_NAME}</strong>
           <span className="inbox-tag">{tag}</span>
           {unread}
         </div>
@@ -108,9 +110,6 @@ export function InboxRow({ agents, author: snapshot, createdAt, tag, unread, hre
       </div>
     </header>
     {children}
-    <footer>
-      <Link href={href}>{source}<ArrowUpRight size={15} /></Link>
-      {action}
-    </footer>
+    {(link || action) && <footer>{link}{action}</footer>}
   </article>;
 }

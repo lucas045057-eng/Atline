@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Archive, Link2, MapPin, Pencil } from 'lucide-react';
+import { Archive, Link2, MapPin, Pencil, Trash2 } from 'lucide-react';
 import {
   HumanProfileSchema, type Agent, type AppSettingsPublic, type HumanProfile, type MeResponse, type SseEvent,
 } from '@z/shared';
@@ -7,6 +7,7 @@ import { api, errorText, patch, post } from './api';
 import { AgentProfileEditor } from './AgentIdentity';
 import { AvatarField } from './AvatarField';
 import { Lightbox, Photo } from './Attachments';
+import { DeleteAgentDialog } from './DeleteAgentDialog';
 import { EmptyState } from './EmptyState';
 import { Link, navigate, postHref, profileHref } from './navigation';
 import { Avatar, Modal, ModalExit, relativeTime } from './ui';
@@ -23,6 +24,7 @@ interface ProfileProps {
   tab: typeof tabs[number][0];
   revision: number;
   onEvent: (event: SseEvent) => void;
+  onDeleted?: () => void;
   children: ReactNode;
 }
 
@@ -121,7 +123,10 @@ function Media({ media }: Pick<MeResponse, 'media'>) {
   </div>;
 }
 
-function AgentRow({ agent, onEvent, onEdit }: Pick<ProfileProps, 'onEvent'> & { agent: Agent; onEdit: () => void }) {
+function AgentRow({ agent, onEvent, onEdit, onDelete }: Pick<ProfileProps, 'onEvent'> & {
+  agent: Agent; onEdit: () => void; onDelete: () => void;
+}) {
+  const archived = agent.lifecycleStatus === 'archived';
   const { pending, error, execute } = useCardAction();
   return <li>
     <div className="flex items-center gap-3">
@@ -134,19 +139,23 @@ function AgentRow({ agent, onEvent, onEdit }: Pick<ProfileProps, 'onEvent'> & { 
       </Link>
       <button className="icon-btn shrink-0" title="编辑资料" aria-label={'编辑 ' + agent.displayName + ' 的资料'}
         disabled={pending} onClick={onEdit}><Pencil size={16} /></button>
-      {agent.lifecycleStatus === 'archived' && <button className="btn shrink-0" disabled={pending} onClick={() => execute(async () => {
-        const data = await post<Agent>('/api/agents/' + encodeURIComponent(agent.id) + '/lifecycle', { status: 'active' });
+      <button className="btn shrink-0" disabled={pending} onClick={() => execute(async () => {
+        const status = archived ? 'active' : 'archived';
+        const data = await post<Agent>('/api/agents/' + encodeURIComponent(agent.id) + '/lifecycle', { status });
         onEvent({ type: 'agent.updated', data });
-      })}>{pending ? '恢复中…' : '恢复活跃'}</button>}
+      })}>{archived ? (pending ? '恢复中…' : '恢复活跃') : (pending ? '归档中…' : '归档')}</button>
+      <button type="button" className="icon-btn shrink-0" title="删除" aria-label={'删除 ' + agent.displayName}
+        disabled={pending} onClick={onDelete}><Trash2 size={16} /></button>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
   </li>;
 }
 
-export function MyProfile({ profile, agents, revision, tab, children, onEvent }: ProfileProps) {
+export function MyProfile({ profile, agents, revision, tab, children, onEvent, onDeleted }: ProfileProps) {
   const tabBar = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState<Agent>();
   const [editingId, setEditingId] = useState<string>();
   const editingAgent = agents.find(agent => agent.id === editingId);
   const [me, setMe] = useState<MeResponse>();
@@ -164,7 +173,8 @@ export function MyProfile({ profile, agents, revision, tab, children, onEvent }:
   const archived = agents.filter(agent => agent.lifecycleStatus === 'archived');
   const visible = agents.filter(agent => agent.lifecycleStatus !== 'archived');
   const agentRow = (agent: Agent) => <AgentRow key={agent.id} agent={agent} onEvent={onEvent}
-    onEdit={() => setEditingId(agent.id)} />;
+    onEdit={() => setEditingId(agent.id)} onDelete={() => setDeleting(agent)} />;
+  const directoryLink = <Link href="/lists" className="muted text-sm hover:underline">前往通讯录管理全部</Link>;
   const current = tabs.find(([key]) => key === tab)!;
   function switchTab(next: ProfileProps['tab']) {
     if (next === tab) return;
@@ -178,8 +188,11 @@ export function MyProfile({ profile, agents, revision, tab, children, onEvent }:
   function renderTabPanel() {
     if (tab === 'posts' || tab === 'memo') return children;
     if (tab === 'agents') {
-      if (!visible.length) return <EmptyState kind="agents">还没有可用的 Agent。</EmptyState>;
-      return <ul className="card me-archive me-agents">{visible.map(agentRow)}</ul>;
+      return <>
+        <div className="flex justify-end mb-3">{directoryLink}</div>
+        {visible.length ? <ul className="card me-archive me-agents">{visible.map(agentRow)}</ul>
+          : <EmptyState kind="agents">还没有可用的 Agent。</EmptyState>}
+      </>;
     }
     if (!me) return !error && <p className="loading" role="status">正在读取{current[1]}…</p>;
     if (tab === 'replies') return <Replies replies={me.replies} profile={profile} agents={agents} />;
@@ -204,7 +217,7 @@ export function MyProfile({ profile, agents, revision, tab, children, onEvent }:
         {profile.website && <a target="_blank" rel="noopener noreferrer" href={profile.website}>
           <Link2 size={14} /><span className="truncate">{new URL(profile.website).hostname}</span>
         </a>}
-        <span><img src="/app-icon.svg" width="16" height="16" alt="" />本地 Z</span>
+        <span><img src="/app-icon.svg" width="16" height="16" alt="" />本地 Atline</span>
       </div>
       {me && <div role="group" aria-label="动态统计" className="agent-metrics">
         <span><strong>{me.counts.posts}</strong> 动态</span>
@@ -214,6 +227,8 @@ export function MyProfile({ profile, agents, revision, tab, children, onEvent }:
       </div>}
     </header>
     {editing && <ProfileEditor profile={profile} onEvent={onEvent} onClose={() => setEditing(false)} />}
+    {deleting && <DeleteAgentDialog agents={[deleting]} onEvent={onEvent} onDeleted={onDeleted}
+      onClose={() => setDeleting(undefined)} />}
     {editingAgent && <AgentProfileEditor agent={editingAgent} agents={agents} onClose={() => setEditingId(undefined)}
       onAgent={data => onEvent({ type: 'agent.updated', data })} />}
     {error && <div role="alert" className="error flex items-center justify-center gap-3 my-4">
@@ -227,7 +242,10 @@ export function MyProfile({ profile, agents, revision, tab, children, onEvent }:
       {renderTabPanel()}
     </div>
     {archived.length > 0 && <section className="card me-archive">
-      <h2><Archive size={17} />已归档的 Agent</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2><Archive size={17} />已归档的 Agent</h2>
+        {directoryLink}
+      </div>
       <ul>{archived.map(agentRow)}</ul>
     </section>}
   </>;

@@ -52,6 +52,181 @@
 .moment-file > a small { display: block; color: var(--muted); font-size: 12px; }
 .moment-file > a svg, .moment-file .copy-btn { flex-shrink: 0; }
 
+.moment-video {
+  margin: 0;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  width: min(100%, 465px);
+}
+.moment-video video {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  background: #111;
+}
+.moment-media-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  font-size: 13px;
+}
+.moment-media-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.moment-media-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moment-media-meta > small { color: var(--muted); font-size: 12px; }
+.moment-media-bar > a {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+.moment-media-bar > a:hover { background: #f2f6ff; }
+
+.moment-html-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  width: min(100%, 465px);
+  padding: 10px 10px 10px 12px;
+  font-size: 13px;
+}
+.moment-html-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.moment-html-info svg { flex-shrink: 0; color: var(--accent); }
+.moment-html-info span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.moment-html-info small { display: block; color: var(--muted); font-size: 12px; }
+.moment-html-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.html-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  background: var(--accent);
+  color: white;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.html-preview-btn:hover { filter: brightness(0.95); }
+.moment-html-actions > a {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+.moment-html-actions > a:hover { background: #f2f6ff; }
+
+.html-preview-dialog[open] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  background: #171717ef;
+  color: white;
+}
+.html-preview-dialog::backdrop { background: rgba(0, 0, 0, .4); backdrop-filter: blur(4px); }
+.html-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: max(12px, env(safe-area-inset-top)) 16px 12px;
+  border-bottom: 1px solid #ffffff1a;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.html-preview-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.html-preview-ratios {
+  display: inline-flex;
+  background: #ffffff14;
+  border-radius: 9999px;
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.html-preview-ratios button {
+  padding: 4px 10px;
+  border-radius: 9999px;
+  color: #ffffffc8;
+  font-size: 12px;
+  cursor: pointer;
+}
+.html-preview-ratios button[aria-pressed="true"] {
+  background: white;
+  color: #171717;
+  font-weight: 500;
+}
+.html-preview-icon-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: white;
+  background: #ffffff18;
+  border-radius: 50%;
+  width: 36px;
+  height: 36px;
+  cursor: pointer;
+}
+.html-preview-icon-btn:hover { background: #ffffff38; }
+.html-preview-stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  overflow: auto;
+}
+.html-preview-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 10px;
+  background: white;
+}
+.html-preview-stage[data-ratio="portrait"] .html-preview-frame {
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 9 / 16;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+.html-preview-status { margin: 0; font-size: 14px; color: #ffffffcc; }
+
 .moment-lightbox[open] {
   position: fixed;
   inset: 0;

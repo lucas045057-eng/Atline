@@ -143,7 +143,7 @@ it('uses the eligible provider’s metadata for dollar completion and previews n
   expect(status).toHaveTextContent('/brief（@晨报）');
 });
 
-it('keeps refresh reachable inside the Z menu when the addressed agent initially has no native skills', async () => {
+it('keeps refresh reachable inside the Atline menu when the addressed agent initially has no native skills', async () => {
   const user = userEvent.setup();
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ...codex, skills: [] }))
     .mockResolvedValueOnce(Response.json(codex));

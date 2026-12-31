@@ -34,7 +34,7 @@ function context(): AdapterRunContext {
   return {
     agent: {
       contextUsage: null, segmentTurnCount: 0, pendingBackgroundCount: 0,
-      id: 'agent', displayName: 'Pi', handle: 'test', avatar: 'π', bio: '', category: 'work',
+      id: 'agent', displayName: 'Pi', handle: 'test', avatar: 'π', bio: '', category: 'work', isPinned: false,
       adapterType: 'pi_rpc', workspacePath: root, permissionMode: 'safe_approval',
       worktreeEnabled: false, worktreePath: null, worktreeBranch: null, worktreeBaseRef: null,
       systemPrompt: '私密系统指令\n第二行', rolloverSummary: '上次已完成', segmentIndex: 2, sessionRef: null,

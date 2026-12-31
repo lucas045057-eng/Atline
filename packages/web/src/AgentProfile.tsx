@@ -1,4 +1,4 @@
-import type { Agent, AgentRun, AutonomousStatus, LifecycleStatus, Skill } from '@z/shared';
+import type { Agent, AgentRun, AutonomousStatus, LifecycleStatus, Skill, SseEvent } from '@z/shared';
 import { useRef, useState, type ReactNode } from 'react';
 import { FileText, Folder, GitBranch, MessageCircle, Pencil, ShieldQuestion, Sparkles, Square } from 'lucide-react';
 import { AgentAutonomousStatus } from './AgentAutonomousStatus';
@@ -6,6 +6,7 @@ import { AgentConversation } from './AgentConversation';
 import { AgentForm } from './AgentForm';
 import { AgentProfileEditor } from './AgentIdentity';
 import { ContextStrip } from './ContextGovernance';
+import { DeleteAgentDialog } from './DeleteAgentDialog';
 import { modelConfigPatch } from './ModelPicker';
 import { chatHref, Link, postHref } from './navigation';
 import { isLiveRun } from './realtime';
@@ -21,6 +22,8 @@ interface ProfileProps {
   agents?: Agent[];
   skills?: Skill[];
   onAgent: (agent: Agent) => void;
+  onEvent: (event: SseEvent) => void;
+  onDeleted?: () => void;
   runs: AgentRun[];
   autonomousStatus?: AutonomousStatus;
   autonomousRevision?: number;
@@ -28,7 +31,7 @@ interface ProfileProps {
   children: ReactNode;
 }
 
-function ProfileHeader({ agent, agents, skills = [], onAgent, runs, metrics }: Omit<ProfileProps, 'children'>) {
+function ProfileHeader({ agent, agents, skills = [], onAgent, runs, metrics }: Omit<ProfileProps, 'children' | 'onEvent' | 'onDeleted'>) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -118,9 +121,10 @@ function ProfileHeader({ agent, agents, skills = [], onAgent, runs, metrics }: O
   </header>;
 }
 
-function AgentSettings({ agent, agents, skills, onAgent, runs, autonomousStatus, autonomousRevision }:
+function AgentSettings({ agent, agents, skills, onAgent, onEvent, onDeleted, runs, autonomousStatus, autonomousRevision }:
   Omit<ProfileProps, 'children' | 'metrics'>) {
   const path = '/api/agents/' + encodeURIComponent(agent.id);
+  const [deleting, setDeleting] = useState(false);
   const [openedSegment, setOpenedSegment] = useState<number>();
   const busy = runs.some(isLiveRun);
 
@@ -144,10 +148,18 @@ function AgentSettings({ agent, agents, skills, onAgent, runs, autonomousStatus,
       {openedSegment === agent.segmentIndex && <p role="status">已开启第 {openedSegment} 段对话</p>}
       {agent.rolloverSummary.trim() && <p className="whitespace-pre-wrap text-sm muted">{agent.rolloverSummary}</p>}
     </section>
+    <section className="card agent-panel agent-stack agent-danger">
+      <h2>危险操作</h2>
+      <p className="muted text-sm">删除后无法恢复这个 Agent 的私聊和运行记录。如果只是暂时停用，可以先归档。</p>
+      <button type="button" className="btn danger" onClick={() => setDeleting(true)}>删除这个 Agent</button>
+    </section>
+    {deleting && <DeleteAgentDialog agents={[agent]} onEvent={onEvent} onDeleted={onDeleted}
+      onClose={() => setDeleting(false)} />}
   </div>;
 }
 
-export function AgentProfile({ agent, agents, skills, onAgent, runs, metrics, children, autonomousStatus, autonomousRevision }: ProfileProps) {
+export function AgentProfile({ agent, agents, skills, onAgent, onEvent, onDeleted, runs, metrics, children,
+  autonomousStatus, autonomousRevision }: ProfileProps) {
   const [tab, setTab] = useState<typeof tabs[number]>('动态');
   const tabList = useRef<HTMLDivElement>(null);
   function updated(next: Agent) {
@@ -167,7 +179,7 @@ export function AgentProfile({ agent, agents, skills, onAgent, runs, metrics, ch
       {tab === '动态' ? children : tab === '绑定对话'
         ? <AgentConversation agent={agent} runs={runs} />
         : <AgentSettings agent={agent} agents={agents} skills={skills} onAgent={updated} runs={runs}
-            autonomousStatus={autonomousStatus} autonomousRevision={autonomousRevision} />}
+            onEvent={onEvent} onDeleted={onDeleted} autonomousStatus={autonomousStatus} autonomousRevision={autonomousRevision} />}
     </div>
   </>;
 }

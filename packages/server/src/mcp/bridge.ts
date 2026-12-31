@@ -65,7 +65,7 @@ export async function bridge(input: NodeJS.ReadableStream, output: NodeJS.Writab
       if (method === 'initialize') version = initialized.safeParse(response).data?.result.protocolVersion;
       send(response);
     } catch {
-      if (id !== undefined) error(id, -32603, 'Z MCP request failed');
+      if (id !== undefined) error(id, -32603, 'Atline MCP request failed');
     }
   }
 }

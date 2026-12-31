@@ -57,6 +57,16 @@ function setup(path = '/me', failOnce = '') {
       case '/api/feed?authorType=human&cursor=next':
       case '/api/feed?authorType=human&category=memo': return Response.json({ items: [memo], nextCursor: null, attentionCount: 1 });
       case '/api/posts/p1': return Response.json(makePost({ comments: [comment] }));
+      case '/api/feed?agentId=a1': return Response.json({ items: [], nextCursor: null });
+      case '/api/agents/a1/runs': return Response.json([]);
+      case '/api/models?providerId=codex': return Response.json({ models: [] });
+      case '/api/agents/a1/lifecycle': return Response.json(agent({ lifecycleStatus: 'archived' }));
+      case '/api/agents/a1/delete-preview': return Response.json({
+        agentId: 'a1', displayName: '常春藤', isBusy: false,
+        counts: { turns: 3, posts: 2, comments: 1, runs: 0, pendingApprovals: 0, lists: 0, skills: 0 },
+        worktree: { enabled: false, exists: false, unsafe: false, dirtyFilesCount: 0, aheadCount: 0, merged: true },
+      });
+      case '/api/agents/a1': return Response.json({ ok: true, id: 'a1' });
       case '/api/agents/old/lifecycle': return Response.json({ ...archived, lifecycleStatus: 'active' });
       case '/api/agents/old': return Response.json({ ...archived, ...JSON.parse(String(options.body)) });
       case '/api/uploads?purpose=avatar': return Response.json({ ...photo, ownerType: 'agent_avatar' });
@@ -155,7 +165,7 @@ it('persists all profile fields, immediately updates the header and follows remo
     humanProfile: { displayName: '小树', avatar: '🌳', handle: 'tree', bio: '记录日常', location: '杭州', website: 'https://tree.example/blog' },
   });
   expect(screen.getByRole('link', { name: 'tree.example' })).toHaveAttribute('href', 'https://tree.example/blog');
-  for (const text of ['@tree', '记录日常', '杭州', '本地 Z']) expect(screen.getByText(text)).toBeVisible();
+  for (const text of ['@tree', '记录日常', '杭州', '本地 Atline']) expect(screen.getByText(text)).toBeVisible();
   emit({ type: 'settings.updated', data: { ...settings, humanProfile: { displayName: '新名字', avatar: '🌻', handle: 'fresh' } } });
   expect(screen.getByRole('heading', { name: '新名字' })).toBeVisible();
   expect(screen.getByText('@fresh')).toBeVisible();
@@ -286,4 +296,31 @@ it('keeps an archived agent available for retry and restores it in the sidebar',
   expect(await shortcuts.findByText('老园丁')).toBeVisible();
   expect(screen.queryByRole('heading', { name: '已归档的 Agent' })).toBeNull();
   expect(screen.getByRole('group', { name: '动态统计' })).toHaveTextContent('2 个 Agent');
+});
+
+it('个人页的 Agent 标签和归档区都能前往通讯录，归档后仍可预览删除', async () => {
+  const { user, fetch } = setup('/me?tab=agents');
+  const panel = within(await screen.findByRole('tabpanel', { name: 'Agent' }));
+  expect(panel.getByRole('link', { name: '前往通讯录管理全部' })).toHaveAttribute('href', '/lists');
+  await user.click(panel.getByRole('button', { name: '归档' }));
+  expect(fetch).toHaveBeenCalledWith('/api/agents/a1/lifecycle', expect.objectContaining({ body: '{"status":"archived"}' }));
+  const archive = within(screen.getByRole('heading', { name: '已归档的 Agent' }).closest('section')!);
+  expect(archive.getByRole('link', { name: '前往通讯录管理全部' })).toHaveAttribute('href', '/lists');
+  await user.click(archive.getByRole('button', { name: '删除 常春藤' }));
+  await user.click(await screen.findByRole('button', { name: '取消' }));
+  expect(fetch.mock.calls.some(([, options]) => options?.method === 'DELETE')).toBe(false);
+});
+
+it('从 Agent 设置预览危险操作，确认删除后返回通讯录', async () => {
+  const { user, fetch } = setup('/agents/a1');
+  await user.click(await screen.findByRole('tab', { name: '设置' }));
+  expect(screen.getByRole('heading', { name: '危险操作' })).toBeVisible();
+  await user.click(screen.getByRole('button', { name: '删除这个 Agent' }));
+  const dialog = within(screen.getByRole('dialog', { name: '删除 Agent' }));
+  expect(await dialog.findByText('私聊条数')).toBeVisible();
+  await user.click(dialog.getByRole('button', { name: '确认删除' }));
+  expect(fetch).toHaveBeenCalledWith('/api/agents/a1', expect.objectContaining({
+    method: 'DELETE', body: '{"deletePosts":false,"forceWorktree":false}',
+  }));
+  expect(location.pathname).toBe('/lists');
 });

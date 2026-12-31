@@ -52,6 +52,18 @@ it('resolves npm shims to real native/JS paths without interpreting shim content
   expect(resolveCli('codex', { PATH: root })).toEqual({ file: process.execPath, args: [script] });
 });
 
+it.each(['claude', 'codex'] as const)('prefers explicit then Atline paths over legacy %s paths', name => {
+  const script = join(root, 'entry.mjs');
+  writeFileSync(script, '');
+  const env = {
+    ATLINE_CLAUDE_PATH: script, ATLINE_CODEX_PATH: script,
+    Z_CLAUDE_PATH: 'missing.js', Z_CODEX_PATH: 'missing.js',
+    BACKYARD_CLAUDE_PATH: 'missing.js', BACKYARD_CODEX_PATH: 'missing.js',
+  };
+  expect(resolveCli(name, env)).toEqual({ file: process.execPath, args: [script] });
+  expect(resolveCli(name, env, process.execPath)).toEqual({ file: process.execPath, args: [] });
+});
+
 it.runIf(process.platform === 'win32')('resolves custom npm PATH shims consistently with discovery and keeps explicit overrides', () => {
   const script = join(root, 'store', 'entry.mjs');
   const shim = join(root, 'codex.cmd');
@@ -71,7 +83,7 @@ function context(): AdapterRunContext {
   return {
     agent: {
       contextUsage: null, segmentTurnCount: 0, pendingBackgroundCount: 0,
-      id: 'agent', displayName: 'Test', handle: 'test', avatar: '🤖', bio: '', category: 'work',
+      id: 'agent', displayName: 'Test', handle: 'test', avatar: '🤖', bio: '', category: 'work', isPinned: false,
       adapterType: 'claude_code', workspacePath: root, permissionMode: 'safe_approval',
       worktreeEnabled: false, worktreePath: null, worktreeBranch: null, worktreeBaseRef: null,
       systemPrompt: '系统要求', rolloverSummary: '已完成第一步', segmentIndex: 2, sessionRef: null,

@@ -7,6 +7,7 @@ import { type ApprovalService, PlanSchema } from '../services/approvalService.js
 import type { FeedService } from '../services/feedService.js';
 import { isDirectMessageRun } from '../services/runQueue.js';
 import type { SseHub } from '../services/sseHub.js';
+import type { UploadService } from '../services/uploadService.js';
 import { HttpError } from '../utils/errors.js';
 import { mergeEvidence } from '../utils/evidence.js';
 
@@ -21,10 +22,15 @@ const postInput = z.strictObject({
 });
 const targetId = z.string().min(1).optional();
 const evidenceInput = z.strictObject({ postId: targetId, commentId: targetId, evidence: EvidenceBundleSchema });
+const attachFileInput = z.strictObject({
+  path: z.string().trim().min(1).max(2000),
+  name: z.string().trim().min(1).max(200).optional(),
+});
 const approvalInput = PlanSchema.extend({ postId: targetId });
 const tools = [
-  { name: 'post_feed_update', description: '发布进度。回复任务会保留在原动态下。', schema: postInput },
+  { name: 'post_feed_update', description: '仅在长耗时任务需提前播报阶段进度、或独立任务需新发动态时调用；普通动态回复直接输出最终正文即可，Atline 会在任务结束时自动发布为一条评论。', schema: postInput },
   { name: 'attach_evidence', description: '为本次运行发布的动态或评论追加证据。', schema: evidenceInput },
+  { name: 'attach_file', description: '将当前工作区内的图片（PNG/JPEG/GIF/WebP）、视频（MP4/WebM）或单文件 HTML 预览（.html/.htm）挂载为本次回复的真实附件，以便用户直接预览或播放。', schema: attachFileInput },
   { name: 'request_human_approval', description: '提交需要用户批准的变更计划，随后等待审批。', schema: approvalInput },
 ].map(({ name, description, schema }) => ({ name, description, inputSchema: z.toJSONSchema(schema, { io: 'input' }) }));
 
@@ -33,15 +39,25 @@ export interface ScheduledDraft {
   postId: string;
   update?: z.infer<typeof postInput>;
   approval?: { id: string; plan: z.infer<typeof PlanSchema> };
+  attachmentIds?: string[];
+}
+
+export interface McpRevokeResult {
+  draft?: ScheduledDraft;
+  publishedPostId?: string;
+  publishedCommentId?: string;
+  attachmentIds?: string[];
 }
 
 interface Scope {
   run: AgentRun;
   signal: AbortSignal;
+  workspaceRoot?: string;
   posts: Set<string>;
   comments: Set<string>;
   lastPost?: string;
   lastComment?: string;
+  pendingAttachmentIds: string[];
   calls: number;
   draft?: ScheduledDraft;
 }
@@ -51,20 +67,27 @@ export class McpServer {
 
   constructor(private readonly db: DatabaseSync, private readonly feed: FeedService,
     private readonly approvals: ApprovalService, private readonly sse: SseHub,
-    private readonly endpoint: () => string) {}
+    private readonly endpoint: () => string, private readonly uploads?: UploadService) {}
 
-  open(run: AgentRun, signal: AbortSignal) {
+  open(run: AgentRun, signal: AbortSignal, workspaceRoot?: string) {
     const token = randomBytes(32).toString('base64url');
     const staged = run.triggerType === 'cron' || run.triggerType === 'cron_catch_up' || isDirectMessageRun(run);
     const draft = staged ? { postId: randomUUID() } : undefined;
-    this.scopes.set(token, { run, signal, posts: new Set(), comments: new Set(), calls: 0, draft });
+    this.scopes.set(token, {
+      run, signal, workspaceRoot, posts: new Set(), comments: new Set(), pendingAttachmentIds: [], calls: 0, draft,
+    });
     return { token, url: this.endpoint(), scheduledPostId: draft?.postId };
   }
 
-  revoke(token: string) {
-    const draft = this.scopes.get(token)?.draft;
+  revoke(token: string): McpRevokeResult {
+    const scope = this.scopes.get(token);
     this.scopes.delete(token);
-    return draft;
+    return {
+      draft: scope?.draft,
+      publishedPostId: scope?.lastPost,
+      publishedCommentId: scope?.lastComment,
+      attachmentIds: scope?.pendingAttachmentIds,
+    };
   }
 
   private authenticate(req: FastifyRequest) {
@@ -100,7 +123,7 @@ export class McpServer {
         case 'initialize':
           return ok({
             protocolVersion: versions.includes(String(params.protocolVersion)) ? params.protocolVersion : versions[0],
-            capabilities: { tools: {} }, serverInfo: { name: 'z', title: 'Z', version: '0.1.0' },
+            capabilities: { tools: {} }, serverInfo: { name: 'z', title: 'Atline', version: '0.1.0' },
           });
         case 'ping': return ok({});
         case 'tools/list': return ok({ tools });
@@ -109,7 +132,7 @@ export class McpServer {
           if (typeof name !== 'string' || !tools.some(tool => tool.name === name)) return error(-32602, 'Unknown tool');
           if (++scope.calls > 100) return error(-32000, 'Tool call limit exceeded');
           try {
-            const result = this.invoke(scope, name, params.arguments);
+            const result = await this.invoke(scope, name, params.arguments);
             return ok({ content: [{ type: 'text', text: JSON.stringify(result) }] });
           } catch (err) {
             const text = err instanceof HttpError ? err.message
@@ -122,8 +145,9 @@ export class McpServer {
     });
   }
 
-  private invoke(scope: Scope, name: string, args: unknown) {
+  private async invoke(scope: Scope, name: string, args: unknown) {
     const { run } = scope;
+    if (name === 'attach_file') return this.attachFile(scope, attachFileInput.parse(args));
     if (scope.draft) return this.stage(scope.draft, name, args);
     if (name === 'post_feed_update') return this.post(scope, postInput.parse(args));
     if (name === 'attach_evidence') return this.attach(scope, evidenceInput.parse(args));
@@ -136,6 +160,34 @@ export class McpServer {
     if (!target) target = this.post(scope, { body: plan.planSummary }).postId;
     const approval = this.approvals.create(run, target, scope.lastComment ?? null, plan);
     return { approvalId: approval.id, postId: target };
+  }
+
+  private async attachFile(scope: Scope, input: z.infer<typeof attachFileInput>) {
+    if (!this.uploads) throw new HttpError(500, '附件服务未启用');
+    if (!scope.workspaceRoot) throw new HttpError(400, '当前运行没有可用的本地工作区');
+    const attachment = await this.uploads.ingestLocalFile(input.path, scope.workspaceRoot, input.name);
+    const summary = {
+      attachmentId: attachment.id,
+      url: attachment.url,
+      name: attachment.originalName,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    };
+    if (scope.draft) {
+      scope.draft.attachmentIds ??= [];
+      scope.draft.attachmentIds.push(attachment.id);
+      return { ...summary, postId: scope.draft.postId, pendingPublication: true };
+    }
+    if (scope.lastComment) {
+      this.feed.updateAgentComment(scope.run.agentId, scope.lastComment, { attachmentIds: [attachment.id] });
+      return { ...summary, postId: scope.run.postId, commentId: scope.lastComment };
+    }
+    if (scope.lastPost) {
+      this.feed.updateAgentPost(scope.run.agentId, scope.lastPost, { attachmentIds: [attachment.id] });
+      return { ...summary, postId: scope.lastPost };
+    }
+    scope.pendingAttachmentIds.push(attachment.id);
+    return { ...summary, pendingPublication: true };
   }
 
   private stage(draft: ScheduledDraft, name: string, args: unknown) {
@@ -159,18 +211,35 @@ export class McpServer {
 
   private post(scope: Scope, input: z.infer<typeof postInput>) {
     const { run } = scope;
-    if (run.postId) {
-      const comment = this.feed.createAgentComment(run.agentId, run.postId, {
-        body: input.body, evidence: input.evidence, runId: run.id, parentCommentId: run.triggerCommentId,
-      });
-      scope.lastComment = comment.id;
-      scope.comments.add(comment.id);
-      return { postId: run.postId, commentId: comment.id };
+    const drained = scope.pendingAttachmentIds.splice(0);
+    const attachmentIds = drained.length ? drained : undefined;
+    try {
+      if (run.postId) {
+        if (scope.lastComment) {
+          this.feed.updateAgentComment(run.agentId, scope.lastComment, {
+            body: input.body, evidence: input.evidence, attachmentIds,
+          });
+          return { postId: run.postId, commentId: scope.lastComment };
+        }
+        const comment = this.feed.createAgentComment(run.agentId, run.postId, {
+          body: input.body, evidence: input.evidence, attachmentIds, runId: run.id, parentCommentId: run.triggerCommentId,
+        });
+        scope.lastComment = comment.id;
+        scope.comments.add(comment.id);
+        return { postId: run.postId, commentId: comment.id };
+      }
+      if (scope.lastPost) {
+        this.feed.updateAgentPost(run.agentId, scope.lastPost, { ...input, attachmentIds });
+        return { postId: scope.lastPost };
+      }
+      const post = this.feed.createAgentPost(run.agentId, { ...input, attachmentIds, source: 'mcp' });
+      scope.lastPost = post.id;
+      scope.posts.add(post.id);
+      return { postId: post.id };
+    } catch (error) {
+      if (drained.length) scope.pendingAttachmentIds.unshift(...drained);
+      throw error;
     }
-    const post = this.feed.createAgentPost(run.agentId, { ...input, source: 'mcp' });
-    scope.lastPost = post.id;
-    scope.posts.add(post.id);
-    return { postId: post.id };
   }
 
   private attach(scope: Scope, input: z.infer<typeof evidenceInput>) {

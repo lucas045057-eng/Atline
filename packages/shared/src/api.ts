@@ -130,6 +130,7 @@ const skillFields = z.strictObject({
   sourceMode: SkillSourceModeSchema,
   sourcePath: z.string().trim().min(1).max(1000).nullable().optional(),
   content: z.string().max(200_000),
+  agentIds: z.array(id).transform(ids => [...new Set(ids)]).optional(),
 });
 
 function checkSkillInput(input: Partial<z.infer<typeof skillFields>>, ctx: z.RefinementCtx, partial = false) {
@@ -293,6 +294,7 @@ export const SseEventSchema = z.discriminatedUnion('type', [
   event('chat.unread', z.object({ agentId: z.string().min(1), runId: z.string().min(1), unread: z.boolean() })),
   event('agent.created', AgentSchema),
   event('agent.updated', AgentSchema),
+  event('agent.deleted', z.object({ id, deletedPostIds: z.array(id).optional() })),
   event('agent.status', AgentSchema),
   event('autonomous.status', AutonomousStatusSchema),
   event('run.status', AgentRunSchema),

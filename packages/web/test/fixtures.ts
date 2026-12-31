@@ -17,7 +17,7 @@ export function agent(overrides: Partial<Agent> = {}): Agent {
   return {
     id: 'a1', handle: 'ivy', displayName: '常春藤', avatar: '🌿', bio: '', category: 'work',
     adapterType: 'codex_cli', adapterConfig: {}, permissionMode: 'safe_approval',
-    lifecycleStatus: 'active', runtimeStatus: 'idle', workspacePath: 'E:/garden', sessionRef: null,
+    lifecycleStatus: 'active', runtimeStatus: 'idle', isPinned: false, workspacePath: 'E:/garden', sessionRef: null,
     worktreeEnabled: false, worktreePath: null, worktreeBranch: null, worktreeBaseRef: null,
     autonomous: defaultAutonomousAgentConfig(), segmentIndex: 1, rolloverSummary: '', systemPrompt: '', skillIds: [],
     contextUsage: null, segmentTurnCount: 0, pendingBackgroundCount: 0,

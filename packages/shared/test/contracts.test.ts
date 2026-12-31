@@ -5,6 +5,7 @@ import {
   extractHashtags, CreateAgentListInputSchema, UpdateAgentListInputSchema, CreateBookmarkInputSchema,
   NotificationsResponseSchema, TrendingTagSchema, DetectedProviderSchema, ProviderIdSchema, inferProviderId,
   AdapterTypeSchema, AgentSchema, AppSettingsPublicSchema, ApprovalDecisionInputSchema,
+  AgentDeletePreviewSchema, BatchAgentsActionSchema, DeleteAgentInputSchema,
   ChatDetailSchema, ChatSummarySchema, CreateAgentInputSchema, CreateCommentInputSchema,
   CreateDirectMessageInputSchema, CreatePostInputSchema, EvidenceBundleSchema,
   FeedTabSchema, HumanProfileSchema, RunTriggerTypeSchema, LifecycleStatusSchema, ModelCatalogSchema,
@@ -116,14 +117,60 @@ describe('skill packs', () => {
   it('leaves omitted patch fields alone and rejects contradictory source fields', () => {
     expect(UpdateSkillInputSchema.parse({ slug: ' Review ' })).toEqual({ slug: 'review' });
     expect(UpdateSkillInputSchema.parse({ sourcePath: '/repo' })).toEqual({ sourcePath: '/repo' });
+    expect(UpdateSkillInputSchema.parse({ agentIds: [] })).toEqual({ agentIds: [] });
+    expect(UpdateSkillInputSchema.parse({ agentIds: ['b', 'a', 'b'] })).toEqual({ agentIds: ['b', 'a'] });
     for (const patch of [
       { sourceMode: 'inline', sourcePath: '/repo' }, { sourceMode: 'inline', content: ' ' },
-      { sourceMode: 'linked', sourcePath: null }, { agentIds: [] }, { description: 'x'.repeat(301) },
+      { sourceMode: 'linked', sourcePath: null }, { agentIds: [''] }, { description: 'x'.repeat(301) },
     ]) expect(UpdateSkillInputSchema.safeParse(patch).success).toBe(false);
   });
 });
 
 describe('agent contracts', () => {
+  it('defaults legacy agents to unpinned and accepts explicit pins on create and update', () => {
+    expect(AgentSchema.parse(agent).isPinned).toBe(false);
+    expect(AgentSchema.parse({ ...agent, isPinned: true }).isPinned).toBe(true);
+    const input = { displayName: '助手', adapterType: 'codex_cli', workspacePath: '/repo', isPinned: true };
+    expect(CreateAgentInputSchema.parse(input).isPinned).toBe(true);
+    expect(UpdateAgentInputSchema.parse({ isPinned: false })).toEqual({ isPinned: false });
+    expect(UpdateAgentInputSchema.safeParse({ isPinned: 1 }).success).toBe(false);
+  });
+
+  it('accepts only explicit boolean options for agent deletion', () => {
+    for (const input of [{}, { deletePosts: true }, { forceWorktree: false }, { deletePosts: false, forceWorktree: true }]) {
+      expect(DeleteAgentInputSchema.parse(input)).toEqual(input);
+    }
+    for (const invalid of [{ force: true }, { deletePosts: 'false' }, { forceWorktree: 1 }]) {
+      expect(DeleteAgentInputSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('validates deletion counts and worktree inspection failures', () => {
+    const counts = { posts: 1, comments: 0, turns: 3, runs: 2, pendingApprovals: 1, lists: 4, skills: 5 };
+    const worktree = { enabled: true, exists: true, dirtyFilesCount: 0, aheadCount: 0,
+      merged: false, unsafe: true, error: '工作目录已切换' };
+    const preview = { agentId: 'a', displayName: '助手', isBusy: true, counts, worktree };
+    expect(AgentDeletePreviewSchema.parse(preview)).toEqual(preview);
+    for (const patch of [{ agentId: '' }, { counts: { ...counts, runs: -1 } }, { worktree: { ...worktree, aheadCount: 0.5 } }]) {
+      expect(AgentDeletePreviewSchema.safeParse({ ...preview, ...patch }).success).toBe(false);
+    }
+  });
+
+  it('deduplicates bounded agent batches in order and enforces the fields for each action', () => {
+    for (const action of [
+      { action: 'lifecycle', status: 'archived' }, { action: 'pin', isPinned: true },
+      { action: 'addToList', listId: 'list' }, { action: 'removeFromList', listId: 'list' },
+    ]) {
+      expect(BatchAgentsActionSchema.parse({ ...action, agentIds: ['b', 'a', 'b'] }))
+        .toEqual({ ...action, agentIds: ['b', 'a'] });
+      for (const agentIds of [[], [''], Array(201).fill('a')]) {
+        expect(BatchAgentsActionSchema.safeParse({ ...action, agentIds }).success).toBe(false);
+      }
+      expect(BatchAgentsActionSchema.safeParse({ ...action, agentIds: ['a'], extra: true }).success).toBe(false);
+    }
+    expect(BatchAgentsActionSchema.safeParse({ action: 'pin', agentIds: ['a'], status: 'active' }).success).toBe(false);
+  });
+
   it('defaults legacy skills and deduplicates equipped IDs without reordering them', () => {
     expect(AgentSchema.parse(agent).skillIds).toEqual([]);
     const skillIds = ['b', 'a', 'b'];
@@ -400,6 +447,14 @@ describe('direct messages', () => {
 });
 
 describe('public events', () => {
+  it('broadcasts agent deletion with optional deleted post IDs', () => {
+    for (const data of [{ id: 'a' }, { id: 'a', deletedPostIds: ['p', 'q'] }]) {
+      const event = { type: 'agent.deleted', data };
+      expect(SseEventSchema.parse(event)).toEqual(event);
+    }
+    expect(SseEventSchema.safeParse({ type: 'agent.deleted', data: { id: 'a', deletedPostIds: [''] } }).success).toBe(false);
+  });
+
   const autonomous = {
     paused: false, dailyPostLimit: 5, minPostIntervalMinutes: 180,
     searchProvider: 'none', searchBaseUrl: '', hasSearchApiKey: false,

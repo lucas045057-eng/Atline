@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, afterEach, it, expect } from 'vitest';
 import { AttachmentSchema } from '@z/shared';
@@ -112,4 +112,104 @@ it('rejects malformed form data without writing an attachment', async () => {
     expect(result.statusCode).toBe(400);
   }
   expect(server.db.prepare('SELECT id FROM attachments').all()).toEqual([]);
+});
+
+it('detects MP4 and WebM headers, serves videos inline with byte Range 206 and rejects invalid ranges with 416', async () => {
+  const mp4 = Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from('ftypisom0123456789abcdef', 'latin1')]);
+  const webm = Buffer.concat([Buffer.from('1a45dfa3', 'hex'), Buffer.from('webm-sample-bytes')]);
+
+  const mp4Res = await upload('demo.mp4', 'application/octet-stream', mp4);
+  expect(mp4Res.statusCode).toBe(201);
+  const mp4File = AttachmentSchema.parse(mp4Res.json());
+  expect(mp4File).toMatchObject({ mimeType: 'video/mp4', isImage: false, sizeBytes: mp4.length });
+
+  const full = await server.app.inject(mp4File.url);
+  expect(full.statusCode).toBe(200);
+  expect(full.headers['content-type']).toContain('video/mp4');
+  expect(full.headers['content-disposition']).toMatch(/^inline/);
+  expect(full.headers['accept-ranges']).toBe('bytes');
+  expect(full.headers['content-length']).toBe(String(mp4.length));
+  expect(full.rawPayload).toEqual(mp4);
+
+  const partial = await server.app.inject({ url: mp4File.url, headers: { range: 'bytes=0-7' } });
+  expect(partial.statusCode).toBe(206);
+  expect(partial.headers['content-range']).toBe(`bytes 0-7/${mp4.length}`);
+  expect(partial.headers['content-length']).toBe('8');
+  expect(partial.rawPayload).toEqual(mp4.subarray(0, 8));
+
+  const openEnd = await server.app.inject({ url: mp4File.url, headers: { range: 'bytes=8-' } });
+  expect(openEnd.statusCode).toBe(206);
+  expect(openEnd.headers['content-range']).toBe(`bytes 8-${mp4.length - 1}/${mp4.length}`);
+  expect(openEnd.rawPayload).toEqual(mp4.subarray(8));
+
+  const suffix = await server.app.inject({ url: mp4File.url, headers: { range: 'bytes=-4' } });
+  expect(suffix.statusCode).toBe(206);
+  expect(suffix.headers['content-range']).toBe(`bytes ${mp4.length - 4}-${mp4.length - 1}/${mp4.length}`);
+  expect(suffix.rawPayload).toEqual(mp4.subarray(mp4.length - 4));
+
+  for (const bad of ['bytes=999-1000', 'bytes=8-4', 'bytes=0-1,2-3', 'items=0-3', 'bytes=-0']) {
+    const invalid = await server.app.inject({ url: mp4File.url, headers: { range: bad } });
+    expect(invalid.statusCode).toBe(416);
+    expect(invalid.headers['content-range']).toBe(`bytes */${mp4.length}`);
+  }
+
+  const webmRes = await upload('clip.webm', 'application/octet-stream', webm);
+  expect(webmRes.statusCode).toBe(201);
+  const webmFile = AttachmentSchema.parse(webmRes.json());
+  expect(webmFile).toMatchObject({ mimeType: 'video/webm', isImage: false });
+  const webmDownload = await server.app.inject(webmFile.url);
+  expect(webmDownload.headers['content-disposition']).toMatch(/^inline/);
+  expect(webmDownload.headers['accept-ranges']).toBe('bytes');
+});
+
+it('serves HTML attachments safely with attachment disposition and sandbox CSP, and rejects invalid HTML', async () => {
+  const html = Buffer.from('<!doctype html><html><body><script>1+1</script></body></html>');
+  const res = await upload('motion.html', 'text/plain', html);
+  expect(res.statusCode).toBe(201);
+  const file = AttachmentSchema.parse(res.json());
+  expect(file).toMatchObject({ mimeType: 'text/html', isImage: false });
+  const fetched = await server.app.inject(file.url);
+  expect(fetched.statusCode).toBe(200);
+  expect(fetched.headers['content-type']).toContain('text/html');
+  expect(fetched.headers['content-disposition']).toMatch(/^attachment/);
+  expect(fetched.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+  expect(fetched.headers['x-content-type-options']).toBe('nosniff');
+  expect(fetched.rawPayload).toEqual(html);
+
+  expect((await upload('nul.html', 'text/html', Buffer.from('<b>\0</b>'))).statusCode).toBe(400);
+  expect((await upload('badutf8.htm', 'text/html', Buffer.from([0xff, 0xfe, 0x80]))).statusCode).toBe(400);
+  expect((await upload('huge.html', 'text/html', Buffer.alloc(2 * 1024 * 1024 + 1, 0x61))).statusCode).toBe(413);
+});
+
+it('ingests local workspace files into uploads storage and blocks out-of-workspace or symlink escapes', async () => {
+  const workspace = join(dir, 'workspace');
+  const outside = join(dir, 'outside');
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  const sourceVideo = join(workspace, 'render.mp4');
+  const mp4 = Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18]), Buffer.from('ftypmp42data', 'latin1')]);
+  writeFileSync(sourceVideo, mp4);
+  const secret = join(outside, 'secret.html');
+  writeFileSync(secret, '<h1>secret</h1>');
+  symlinkSync(outside, join(workspace, 'escape'), 'junction');
+
+  const ingested = await server.services.uploads.ingestLocalFile('render.mp4', workspace, '成片预览.mp4');
+  expect(ingested).toMatchObject({
+    originalName: '成片预览.mp4',
+    mimeType: 'video/mp4',
+    isImage: false,
+    sizeBytes: mp4.length,
+    localSourcePath: sourceVideo,
+  });
+  unlinkSync(sourceVideo);
+  const fetched = await server.app.inject(ingested.url);
+  expect(fetched.statusCode).toBe(200);
+  expect(fetched.rawPayload).toEqual(mp4);
+
+  await expect(server.services.uploads.ingestLocalFile('../outside/secret.html', workspace))
+    .rejects.toMatchObject({ statusCode: 403 });
+  await expect(server.services.uploads.ingestLocalFile(secret, workspace))
+    .rejects.toMatchObject({ statusCode: 403 });
+  await expect(server.services.uploads.ingestLocalFile('escape/secret.html', workspace))
+    .rejects.toMatchObject({ statusCode: 403 });
 });

@@ -175,8 +175,45 @@ function clearSeen(state: Garden, ids: string[]) {
   return { posts, chat, seenNotificationIds };
 }
 
+function removeAgent(state: Garden, id: string, deletedPostIds?: string[]): Garden {
+  const runs = { ...state.runs };
+  const runLogs = { ...state.runLogs };
+  for (const run of Object.values(runs)) {
+    if (run.agentId !== id) continue;
+    delete runs[run.id];
+    delete runLogs[run.id];
+  }
+  const autonomousByAgent = state.autonomousByAgent && { ...state.autonomousByAgent };
+  if (autonomousByAgent) delete autonomousByAgent[id];
+
+  function removeMember<T extends { agentIds: string[] }>(item: T): T {
+    return item.agentIds.includes(id) ? { ...item, agentIds: item.agentIds.filter(member => member !== id) } : item;
+  }
+  function anonymize<T extends Pick<Post, 'authorAgentId' | 'authorAgent'>>(message: T): T {
+    return message.authorAgentId === id ? { ...message, authorAgentId: null, authorAgent: null } : message;
+  }
+  const deleted = new Set(deletedPostIds);
+  const posts = state.posts.filter(post => !deleted.has(post.id)).map(post => {
+    const next = anonymize(post);
+    const comments = post.comments.map(anonymize);
+    const activeRuns = post.activeRuns.filter(run => run.agentId !== id);
+    if (activeRuns.length === post.activeRuns.length && comments.every((item, i) => item === post.comments[i])) return next;
+    return { ...next, comments, activeRuns };
+  });
+  return {
+    ...state, runs, runLogs, autonomousByAgent, posts, initialNotifications: undefined,
+    agents: state.agents.filter(agent => agent.id !== id),
+    chats: state.chats.filter(chat => chat.agent.id !== id),
+    chat: state.chat?.agent.id === id ? undefined : state.chat,
+    work: state.work.filter(item => item.agentId !== id),
+    lists: state.lists.map(removeMember), skills: state.skills.map(removeMember),
+  };
+}
+
 export function applyEvent(state: Garden, event: SseEvent): Garden {
   switch (event.type) {
+    case 'agent.deleted':
+      return removeAgent(state, event.data.id, event.data.deletedPostIds);
     case 'agent.created':
     case 'agent.updated':
     case 'agent.status': {

@@ -31,14 +31,14 @@ function chat(current: Agent = agent(), skills: Skill[] = []) {
   };
 }
 
-it('offers plugin commands without Z skills and keeps the menu open across colons and dots', async () => {
+it('offers plugin commands without Atline skills and keeps the menu open across colons and dots', async () => {
   const dotted = { ...explain, command: 'tool.inspect', source: 'project' as const };
   const request = vi.fn(async () => catalog([explain, plan, dotted], 'slash'));
   vi.stubGlobal('fetch', request);
   const { user, input } = chat(agent({ adapterType: 'claude_code' }));
   await user.type(input, '/');
   expect(await screen.findByText('工具原生技能')).toBeVisible();
-  expect(screen.queryByText('Z 技能包')).toBeNull();
+  expect(screen.queryByText('Atline 技能包')).toBeNull();
   expect(screen.getByText('toolkit')).toBeVisible();
   expect(screen.getByText('设计系统架构')).toBeVisible();
   expect(screen.getByText('内置')).toBeVisible();
@@ -73,12 +73,12 @@ it('ranks exact commands above prefixes and substrings and searches names, plugi
   expect(menu().getByRole('option', { selected: true })).toHaveTextContent('/toolkit:plan');
 });
 
-it('navigates native and Z groups together, while dollar completion only inserts native commands', async () => {
+it('navigates native and Atline groups together, while dollar completion only inserts native commands', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => catalog([explain])));
   const { input, user } = chat(agent(), [{ ...skill, sourceMissing: true }]);
   await user.type(input, '/');
   await screen.findByText('工具原生技能');
-  expect(screen.getByText('Z 技能包')).toBeVisible();
+  expect(screen.getByText('Atline 技能包')).toBeVisible();
   expect(menu().getByRole('option', { selected: true })).toHaveTextContent('/explain');
   await user.keyboard('{ArrowDown}');
   const selected = menu().getByRole('option', { selected: true });
@@ -117,7 +117,7 @@ it('keeps focus and the old menu during refresh, then replaces the cached catalo
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it('keeps a keyboard selection on the same Z skill when late native rows appear above it', async () => {
+it('keeps a keyboard selection on the same Atline skill when late native rows appear above it', async () => {
   let finish!: (response: Response) => void;
   vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { finish = resolve; }));
   const weekly = { ...skill, id: 'weekly', slug: 'weekly', name: '周报' };
@@ -177,7 +177,7 @@ it('recognizes an explicit Pi alias in the preview without doubling its prefix',
   expect(await screen.findByText('将调用原生技能 /explain')).toBeVisible();
 });
 
-it('gives a matching Z slug precedence and previews the first other native command', async () => {
+it('gives a matching Atline slug precedence and previews the first other native command', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => catalog([review, explain, plan, { ...explain, command: 'review-diff' }])));
   const { input, user } = chat(agent(), [skill]);
   await user.type(input, '/review');
@@ -193,7 +193,7 @@ it('gives a matching Z slug precedence and previews the first other native comma
   expect(screen.queryByText(/原生技能 .*plan/)).toBeNull();
 });
 
-it('only suppresses a dollar command when the matching Z skill is active for the agent', async () => {
+it('only suppresses a dollar command when the matching Atline skill is active for the agent', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => catalog([review])));
   const { input, user, update } = chat(agent(), [skill]);
   await user.type(input, '$rev');

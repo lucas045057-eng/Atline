@@ -83,7 +83,7 @@ it('编辑资料时自主活动权限可撤销，切换后更新警告并只提�
   const fetcher = vi.fn(async (_path: string, _options?: RequestInit) =>
     Response.json({ ...current, autonomous: { ...enabled, permissionMode: 'trust_workspace' } }));
   vi.stubGlobal('fetch', fetcher);
-  render(<AgentProfile agent={current} onAgent={vi.fn()} runs={[]}>动态列表</AgentProfile>);
+  render(<AgentProfile onEvent={vi.fn()} agent={current} onAgent={vi.fn()} runs={[]}>动态列表</AgentProfile>);
   click('编辑资料');
   const save = screen.getByRole('button', { name: '保存资料' });
   const warning = /近期对话.*本机命令.*工作区以外/;
@@ -195,7 +195,7 @@ it('编辑资料保护自主活动草稿，校验通过后仅提交修改并在�
   vi.stubGlobal('fetch', fetcher);
   function Page() {
     const [data, setData] = useState<Agent>({ ...current, autonomous: { ...enabled, enabled: false, minPostIntervalMinutes: 60 } });
-    return <AgentProfile agent={data} onAgent={setData} runs={[]}>动态列表</AgentProfile>;
+    return <AgentProfile onEvent={vi.fn()} agent={data} onAgent={setData} runs={[]}>动态列表</AgentProfile>;
   }
   render(<Page />);
   fireEvent.click(screen.getByRole('tab', { name: '设置' }));
@@ -235,7 +235,7 @@ it('设置页显示下次活动和用量，立即试跑后随实时状态更新�
     throw new Error('意外请求 ' + path);
   });
   vi.stubGlobal('fetch', fetcher);
-  const page = (live?: AutonomousStatus) => <AgentProfile agent={current} onAgent={vi.fn()} runs={[]}
+  const page = (live?: AutonomousStatus) => <AgentProfile onEvent={vi.fn()} agent={current} onAgent={vi.fn()} runs={[]}
     autonomousStatus={live}>动态列表</AgentProfile>;
   const { rerender } = render(page());
   expect(fetcher).not.toHaveBeenCalled();
@@ -324,7 +324,7 @@ it('读取失败可重试，忙碌或归档时禁用，冲突时保留服务端�
     .mockResolvedValueOnce(Response.json({ ...status, nextWakeupAt: null }))
     .mockResolvedValueOnce(Response.json({ error: 'Agent 正忙，请稍后再试' }, { status: 409 }));
   vi.stubGlobal('fetch', fetcher);
-  const page = (data: Agent) => <AgentProfile agent={data} onAgent={vi.fn()} runs={[]}>动态列表</AgentProfile>;
+  const page = (data: Agent) => <AgentProfile onEvent={vi.fn()} agent={data} onAgent={vi.fn()} runs={[]}>动态列表</AgentProfile>;
   const { rerender } = render(page(current));
   fireEvent.click(screen.getByRole('tab', { name: '设置' }));
   fireEvent.click(await screen.findByRole('button', { name: '重试' }));
@@ -345,7 +345,7 @@ it('实时状态已更新时忽略迟到的试跑请求失败', async () => {
   let finish!: (response: Response) => void;
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(status))
     .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })));
-  const page = (live?: AutonomousStatus) => <AgentProfile agent={current} onAgent={vi.fn()} runs={[]}
+  const page = (live?: AutonomousStatus) => <AgentProfile onEvent={vi.fn()} agent={current} onAgent={vi.fn()} runs={[]}
     autonomousStatus={live}>动态列表</AgentProfile>;
   const { rerender } = render(page());
   fireEvent.click(screen.getByRole('tab', { name: '设置' }));
@@ -366,7 +366,7 @@ it('从动态页编辑资料首次启用后直接显示自主活动状态', asyn
   });
   function Page() {
     const [data, setData] = useState({ ...current, autonomous: defaultAutonomousAgentConfig() });
-    return <AgentProfile agent={data} onAgent={setData} runs={[]}>动态列表</AgentProfile>;
+    return <AgentProfile onEvent={vi.fn()} agent={data} onAgent={setData} runs={[]}>动态列表</AgentProfile>;
   }
   render(<Page />);
   click('编辑资料');

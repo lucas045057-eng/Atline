@@ -72,7 +72,7 @@ export class NotificationService {
       for (const row of activity) {
         const postId = String(row.post_id);
         const base = { postId, body: String(row.body), createdAt: String(row.created_at), read: !row.notification_id,
-          agent: authors.get(String(row.author_agent_id)) ?? null };
+          agent: row.author_agent_id ? authors.get(String(row.author_agent_id)) ?? null : null };
         const href = '/posts/' + postId;
         if (row.comment_id) {
           const commentId = String(row.comment_id);

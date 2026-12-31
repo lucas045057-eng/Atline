@@ -93,6 +93,7 @@ export const WorktreeBranchSchema = z.string().trim().min(1).max(120).refine(bra
 
 const inputFields = z.strictObject({
   ...editable, adapterConfig: AdapterConfigSchema, autonomous: AutonomousAgentConfigInputSchema,
+  isPinned: z.boolean(),
   skillIds: z.array(z.string().min(1)).transform(ids => [...new Set(ids)]),
   worktreeEnabled: z.boolean(), worktreeBranch: WorktreeBranchSchema.nullable(),
 }).partial();
@@ -122,6 +123,45 @@ export const UpdateAgentInputSchema = inputFields.extend({
   .refine(input => !input.worktreeEnabled || !input.sessionRef, sessionIssue);
 export type UpdateAgentInput = z.infer<typeof UpdateAgentInputSchema>;
 
+export const DeleteAgentInputSchema = z.strictObject({
+  deletePosts: z.boolean().optional(), forceWorktree: z.boolean().optional(),
+});
+export type DeleteAgentInput = z.infer<typeof DeleteAgentInputSchema>;
+
+export const AgentDeletePreviewSchema = z.object({
+  agentId: z.string().min(1),
+  displayName: z.string(),
+  isBusy: z.boolean(),
+  counts: z.object({
+    posts: z.int().nonnegative(),
+    comments: z.int().nonnegative(),
+    turns: z.int().nonnegative(),
+    runs: z.int().nonnegative(),
+    pendingApprovals: z.int().nonnegative(),
+    lists: z.int().nonnegative(),
+    skills: z.int().nonnegative(),
+  }),
+  worktree: z.object({
+    enabled: z.boolean(),
+    exists: z.boolean(),
+    dirtyFilesCount: z.int().nonnegative(),
+    aheadCount: z.int().nonnegative(),
+    merged: z.boolean(),
+    unsafe: z.boolean(),
+    error: z.string().optional(),
+  }),
+});
+export type AgentDeletePreview = z.infer<typeof AgentDeletePreviewSchema>;
+
+const batchAgentIds = z.array(z.string().min(1)).min(1).max(200).transform(ids => [...new Set(ids)]);
+export const BatchAgentsActionSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('lifecycle'), agentIds: batchAgentIds, status: LifecycleStatusSchema }),
+  z.strictObject({ action: z.literal('pin'), agentIds: batchAgentIds, isPinned: z.boolean() }),
+  z.strictObject({ action: z.literal('addToList'), agentIds: batchAgentIds, listId: z.string().min(1) }),
+  z.strictObject({ action: z.literal('removeFromList'), agentIds: batchAgentIds, listId: z.string().min(1) }),
+]);
+export type BatchAgentsAction = z.infer<typeof BatchAgentsActionSchema>;
+
 export const ContextUsageSourceSchema = z.enum(['provider_reported', 'last_model_request', 'turn_total', 'unknown']);
 export type ContextUsageSource = z.infer<typeof ContextUsageSourceSchema>;
 export const ContextUsageSchema = z.strictObject({
@@ -134,6 +174,7 @@ export type ContextUsage = z.infer<typeof ContextUsageSchema>;
 
 export const AgentSchema = z.object({
   ...editable,
+  isPinned: z.boolean().default(false),
   autonomous: AutonomousAgentConfigSchema.default(defaultAutonomousAgentConfig),
   skillIds: z.array(z.string().min(1)).default([]),
   handleAliases: z.array(HandleSchema).optional(),

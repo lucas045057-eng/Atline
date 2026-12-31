@@ -306,8 +306,8 @@ it('streams steps and text, auto-allows reads, reuses the same live PID/session 
   const ref = agents.get(id).sessionRef;
   expect(ref).toBeTruthy();
   const second = await turn(id, 'mcp');
-  expect(first.body).toBe('pid=' + pid(first.body) + ' turn=1 MCP=3 done');
-  expect(second.body).toBe('pid=' + pid(first.body) + ' turn=2 MCP=3 done');
+  expect(first.body).toBe('pid=' + pid(first.body) + ' turn=1 MCP=4 done');
+  expect(second.body).toBe('pid=' + pid(first.body) + ' turn=2 MCP=4 done');
   expect(scopes.mock.results[0]!.value.token).not.toBe(scopes.mock.results[1]!.value.token);
   expect(agents.get(id).sessionRef).toBe(ref);
   expect(agents.runs(id)[0]!.logTail).toContain('credential=[redacted]');
@@ -315,7 +315,7 @@ it('streams steps and text, auto-allows reads, reuses the same live PID/session 
   const sent = events.mock.calls.map(([e]) => e);
   expect(sent.some(e => e.type === 'run.status' && e.data.currentStep === 'Inspect note')).toBe(true);
   expect(sent.some(e => e.type === 'run.status' && e.data.currentStep === 'Read complete')).toBe(true);
-  expect(sent.map(e => e.type === 'run.log' ? e.data.chunk : '').join('')).toContain('MCP=3 done');
+  expect(sent.map(e => e.type === 'run.log' ? e.data.chunk : '').join('')).toContain('MCP=4 done');
   expect(sent.some(e => e.type === 'approval.created')).toBe(false);
   await server.close();
   await gone(pid(first.body));

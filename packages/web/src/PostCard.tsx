@@ -10,7 +10,7 @@ import { Markdown } from './Markdown';
 import { Link } from './navigation';
 import { PostComposer } from './PostComposer';
 import { isLiveRun } from './realtime';
-import { agentToolLabel, Avatar, LiveAvatar, Status, Timestamp } from './ui';
+import { agentToolLabel, Avatar, DELETED_AGENT_NAME, DeletedAgentAvatar, LiveAvatar, Status, Timestamp } from './ui';
 import { useCardAction } from './useCardAction';
 import { useSeenNotification } from './useSeen';
 import './moment.css';
@@ -215,16 +215,18 @@ export function PostCard({ post, agents, lists, skills, human, runLogs, onEvent,
   function author(message: Post | Comment) {
     return message.authorAgentId ? byId.get(message.authorAgentId) ?? message.authorAgent : null;
   }
-  const agent = author(post);
+  const agent = post.authorType === 'agent' ? author(post) : null;
   const parentComment = parentCommentId ? comments.get(parentCommentId) : undefined;
-  const replyAgent = parentComment?.authorAgentId ? author(parentComment) : agent;
-  const profile = agent ?? human;
+  const replyTarget = parentComment?.authorType === 'agent' ? parentComment : post;
+  const replyAgent = replyTarget.authorType === 'agent' && replyTarget.authorAgentId
+    ? byId.get(replyTarget.authorAgentId) : undefined;
+  const profile = post.authorType === 'human' ? human : agent;
   const byline = <>
     <span className="moment-portrait">
       {agent ? <LiveAvatar avatar={agent.avatar} status={agent.runtimeStatus} size={40} />
-        : <Avatar avatar={human.avatar} />}
+        : profile ? <Avatar avatar={profile.avatar} /> : <DeletedAgentAvatar size={40} />}
     </span>
-    <strong className="truncate">{profile.displayName}</strong>
+    <strong className="truncate">{profile?.displayName ?? DELETED_AGENT_NAME}</strong>
     {post.category === 'memo' && <span className="moment-memo">备忘</span>}
   </>;
   const composer = <PostComposer agents={agents} lists={lists} skills={skills} postId={post.id}
@@ -274,15 +276,14 @@ export function PostCard({ post, agents, lists, skills, human, runLogs, onEvent,
       {rows.length > 0 && <section className={expanded ? 'moment-thread' : 'moment-pending'}
         aria-label={expanded ? '评论区' : '待审批请求'}>
         {rows.map(({ comment, connectsDown, connectsUp, replyCount }) => {
-          const writer = author(comment);
-          const parent = comment.parentCommentId && comments.get(comment.parentCommentId);
           const isAgent = comment.authorType === 'agent';
+          const writer = isAgent ? author(comment) : null;
+          const parent = comment.parentCommentId && comments.get(comment.parentCommentId);
           const hidden = isAgent && comment.isHidden;
           const visible = expanded && !hidden;
           const replying = parentCommentId === comment.id;
-          const name = writer?.displayName ?? (isAgent ? 'Agent' : human.displayName);
+          const name = isAgent ? writer?.displayName ?? DELETED_AGENT_NAME : human.displayName;
           const handle = isAgent ? writer?.handle : human.handle?.replace(/^@/, '');
-          const avatar = isAgent ? writer?.avatar ?? '🤖' : human.avatar;
           return <div key={comment.id} id={'comment-' + comment.id}
             className={'moment-comment' + (connectsUp ? ' connects-up' : '') + (connectsDown ? ' connects-down' : '')}>
             <div className="moment-comment-rail">
@@ -292,7 +293,8 @@ export function PostCard({ post, agents, lists, skills, human, runLogs, onEvent,
                 </Link>
               ) : (
                 <span className={'moment-comment-avatar' + (expanded && hidden ? ' muted-avatar' : '')}>
-                  <Avatar avatar={avatar} size={visible ? 36 : 28} />
+                  {isAgent && !writer ? <DeletedAgentAvatar size={visible ? 36 : 28} />
+                    : <Avatar avatar={writer ? writer.avatar : human.avatar} size={visible ? 36 : 28} />}
                 </span>
               )}
               {connectsDown && <span className="moment-thread-line" aria-hidden="true" />}
@@ -304,6 +306,7 @@ export function PostCard({ post, agents, lists, skills, human, runLogs, onEvent,
             ) : <CommentHeader comment={comment} onEvent={onEvent}>
               <span className="moment-comment-meta">
                 {writer ? <Link href={'/agents/' + encodeURIComponent(writer.id)} className="moment-comment-author">{name}</Link>
+                  : isAgent ? <span className="moment-comment-author">{DELETED_AGENT_NAME}</span>
                   : <strong className="moment-comment-author">{name}</strong>}
                 {handle && <span className="moment-comment-handle" title={'@' + handle}>@{handle}</span>}
                 <span aria-hidden="true">·</span>
@@ -312,7 +315,9 @@ export function PostCard({ post, agents, lists, skills, human, runLogs, onEvent,
               {isAgent && <VisibilityButton comment={comment} onEvent={onEvent} />}
             </CommentHeader>}
             <div className="moment-comment-body">
-              {visible && parent && <p className="moment-reply-to">回复 <span>{author(parent)?.displayName ?? human.displayName}</span></p>}
+              {visible && parent && <p className="moment-reply-to">回复 <span>
+                {parent.authorType === 'human' ? human.displayName : author(parent)?.displayName ?? DELETED_AGENT_NAME}
+              </span></p>}
               <Content visible={visible} message={comment} agents={agents} onEvent={onEvent} />
               {visible && <div className="moment-comment-actions">
                 <button type="button" className="moment-comment-reply" aria-expanded={replying}

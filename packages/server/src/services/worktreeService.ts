@@ -1,17 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  CreateAgentInputSchema, type Agent, type CreateAgentInput, type UpdateAgentInput,
+  CreateAgentInputSchema, type Agent, type AgentDeletePreview, type CreateAgentInput, type UpdateAgentInput,
   type WorktreeCleanupInput, type WorktreeStatus,
 } from '@z/shared';
 import { HttpError } from '../utils/errors.js';
 import { worktreeWorkspace } from '../utils/paths.js';
-import { ensureWorktree, inspectWorktree, locateWorktree, provisionWorktree, removeWorktree } from '../utils/gitWorktree.js';
+import {
+  ensureWorktree, inspectWorktree, locateWorktree, provisionWorktree, removeOrphanedWorktree, removeWorktree,
+} from '../utils/gitWorktree.js';
 import { targetRuntime, type AgentService, type WorktreeBinding } from './agentService.js';
 import { assertWorkspaceAvailable, withWorkspaceChange } from './runQueue.js';
 
 const safeRemoval = { force: false, deleteBranch: false };
+
+export function assertWorktreeDeleteSafe(status: AgentDeletePreview['worktree'], force = false) {
+  if (status.unsafe && !force) {
+    throw new HttpError(409, 'Worktree 还有未提交改动或未合并提交，请先合并，或勾选强制清理后再删除', 'WORKTREE_UNSAFE');
+  }
+}
 
 export class WorktreeService {
   constructor(private readonly db: DatabaseSync, private readonly agents: AgentService, private readonly dataDir: string,
@@ -72,6 +80,32 @@ export class WorktreeService {
       enabled: false, repoPath: null, worktreePath: null, executionPath: agent.workspacePath, branch: null, baseRef: null,
       exists: false, dirtyFilesCount: 0, aheadCount: 0, merged: false, diffStat: '', diff: '',
     };
+  }
+
+  async inspectForDelete(agent: Agent): Promise<AgentDeletePreview['worktree']> {
+    if (!agent.worktreeEnabled) {
+      return { enabled: false, exists: false, dirtyFilesCount: 0, aheadCount: 0, merged: true, unsafe: false };
+    }
+    try {
+      const { exists, dirtyFilesCount, aheadCount, merged } = await inspectWorktree(this.checkout(agent));
+      return { enabled: true, exists, dirtyFilesCount, aheadCount, merged, unsafe: exists && (dirtyFilesCount > 0 || !merged) };
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.statusCode !== 409) throw error;
+      const exists = Boolean(agent.worktreePath && lstatSync(agent.worktreePath, { throwIfNoEntry: false }));
+      return { enabled: true, exists, dirtyFilesCount: 0, aheadCount: 0, merged: !exists, unsafe: exists, error: error.message };
+    }
+  }
+
+  async removeForDelete(agent: Agent, options: { force: boolean }): Promise<void> {
+    if (!agent.worktreeEnabled) return;
+    const status = await this.inspectForDelete(agent);
+    assertWorktreeDeleteSafe(status, options.force);
+    if (!status.exists) return;
+    if (status.error && options.force && agent.worktreePath) {
+      return removeOrphanedWorktree({ dataDir: this.dataDir, agentId: agent.id, worktreePath: agent.worktreePath });
+    }
+    const checkout = this.checkout(agent);
+    await removeWorktree({ ...checkout, repoOrWorkspacePath: checkout.workspacePath, force: options.force, deleteBranch: false });
   }
 
   private async remove(agent: Agent, options: WorktreeCleanupInput) {

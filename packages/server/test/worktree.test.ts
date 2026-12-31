@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgentSchema, WorktreeStatusSchema } from '@z/shared';
 import { ClaudeCodeAdapter } from '../src/adapters/claudeCodeAdapter.js';
 import { CodexCliAdapter } from '../src/adapters/codexCliAdapter.js';
 import { createApp } from '../src/server.js';
+import { withWorkspaceChange } from '../src/services/runQueue.js';
 import * as evidence from '../src/utils/gitEvidence.js';
 
 let server: Awaited<ReturnType<typeof createApp>>;
@@ -259,6 +260,51 @@ it('reports dirty files and unmerged commits, preserves archived work, then clea
   expect(existsSync(root)).toBe(false);
   expect(git(repo, 'branch', '--list', 'feature/test')).toBe('');
 }, 30_000);
+
+it('protects an orphaned checkout until forced and tolerates a missing checkout on agent deletion', async () => {
+  const agent = await provision();
+  const { worktrees } = server.services;
+  await rename(repo, join(dir, 'moved'));
+  await withWorkspaceChange(server.db, agent.id, async () => {
+    expect(await worktrees.inspectForDelete(agent)).toEqual({
+      enabled: true, exists: true, dirtyFilesCount: 0, aheadCount: 0, merged: false, unsafe: true, error: expect.any(String),
+    });
+    await expect(worktrees.removeForDelete(agent, { force: false }))
+      .rejects.toMatchObject({ statusCode: 409, code: 'WORKTREE_UNSAFE' });
+    expect(await readFile(join(agent.worktreePath!, 'src', 'shared.txt'), 'utf8')).toBe('baseline\n');
+    await worktrees.removeForDelete(agent, { force: true });
+    expect(existsSync(agent.worktreePath!)).toBe(false);
+    expect(await worktrees.inspectForDelete(agent)).toMatchObject({
+      enabled: true, exists: false, merged: true, unsafe: false, error: expect.any(String),
+    });
+    await worktrees.removeForDelete(agent, { force: false });
+  });
+}, 15_000);
+
+it('keeps both branches when forcing agent deletion after a branch switch', async () => {
+  const agent = await provision({ worktreeBranch: 'original' });
+  const { worktrees } = server.services;
+  git(agent.worktreePath!, 'switch', '-qc', 'switched');
+  expect(await worktrees.inspectForDelete(agent)).toMatchObject({ exists: true, unsafe: true, error: expect.any(String) });
+  await withWorkspaceChange(server.db, agent.id, () => worktrees.removeForDelete(agent, { force: true }));
+  expect(existsSync(agent.worktreePath!)).toBe(false);
+  for (const branch of ['original', 'switched']) expect(git(repo, 'branch', '--list', branch)).toContain(branch);
+}, 15_000);
+
+it('rejects foreign paths and junctions even when forcing deletion with an incomplete checkout binding', async () => {
+  const agent = await provision();
+  const { worktrees } = server.services;
+  const root = agent.worktreePath!;
+  await rename(root, join(dir, 'original'));
+  await symlink(repo, root, 'junction');
+  await withWorkspaceChange(server.db, agent.id, async () => {
+    for (const worktreePath of [repo, root]) {
+      const incomplete = { ...agent, worktreePath, worktreeBranch: null };
+      await expect(worktrees.removeForDelete(incomplete, { force: true })).rejects.toMatchObject({ statusCode: 400 });
+      expect(await readFile(join(repo, 'src', 'shared.txt'), 'utf8')).toBe('baseline\n');
+    }
+  });
+}, 15_000);
 
 it('blocks cleanup and execution-setting changes for queued, running and awaiting-approval runs', async () => {
   const agent = await provision();

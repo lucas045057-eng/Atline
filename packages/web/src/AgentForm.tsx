@@ -201,7 +201,7 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
       <div>
         <label className="field">工作目录
           <input required value={workspace} readOnly={!!session?.cwd} onChange={e => setManualWorkspace(e.target.value)}
-            placeholder="例如 E:\项目\Z" spellCheck={false} />
+            placeholder="例如 E:\项目\Atline" spellCheck={false} />
         </label>
         {wslDistro && <p className="muted mt-2">支持 Windows 路径（如 E:\项目）或 WSL 内部路径（如 /home/user/proj）</p>}
       </div>

@@ -20,7 +20,7 @@ export async function startProduction(dir: string, cleanup: AsyncDisposableStack
   const child = fork(new URL('./fixtures/production.mjs', import.meta.url), {
     cwd: dir, silent: true, execArgv: [], windowsHide: true,
     env: {
-      ...testEnvironment(dir), PORT: '0', Z_DATA_DIR: join(dir, 'storage'), Z_CODEX_PATH: cli,
+      ...testEnvironment(dir), PORT: '0', ATLINE_DATA_DIR: join(dir, 'storage'), ATLINE_CODEX_PATH: cli,
     },
   });
   // With an explicitly disconnected IPC pipe, Node on Windows can emit

@@ -6,7 +6,7 @@ export class ApiError extends Error {
 
 export function errorText(error: unknown) {
   return error instanceof Error && /[\u3400-\u9fff]/.test(error.message)
-    ? error.message : '暂时无法连接 Z，请稍后再试。';
+    ? error.message : '暂时无法连接 Atline，请稍后再试。';
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -29,3 +29,4 @@ function send<T>(method: string, path: string, data?: unknown) {
 
 export function post<T>(path: string, data?: unknown) { return send<T>('POST', path, data); }
 export function patch<T>(path: string, data: unknown) { return send<T>('PATCH', path, data); }
+export function del<T>(path: string, data?: unknown) { return send<T>('DELETE', path, data); }

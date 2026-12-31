@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Agent, SearchResult } from '@z/shared';
-import { Bell, Bookmark, FileText, House, List, ListChecks, MessageCircle, Plus, Search, Settings, Sparkles, User, X } from 'lucide-react';
+import { Bell, Bookmark, FileText, House, ListChecks, MessageCircle, Plus, Search, Settings, Sparkles, User, Users, X } from 'lucide-react';
 import { agentNameMatcher } from './agentNames';
 import { api, errorText } from './api';
 import { chatRoute, Link, postHref, usePath } from './navigation';
@@ -91,13 +91,22 @@ const destinations = [
   ['/notifications', '通知', Bell],
   ['/chat', '私聊', MessageCircle],
   ['/bookmarks', '书签', Bookmark],
-  ['/lists', '列表', List],
+  ['/lists', '通讯录', Users],
   ['/skills', '技能包', Sparkles],
   ['/me', '我的', User],
 ] as const;
 
 function Badge({ count }: { count: number }) {
   return count > 0 ? <span className="count" title={String(count)}>{count > 99 ? '99+' : count}</span> : null;
+}
+
+export function selectSidebarAgents(agents: Agent[]): Agent[] {
+  const unique = new Map(agents.filter(a => a.lifecycleStatus !== 'archived').map(a => [a.id, a]));
+  const visible = [...unique.values()];
+  const isLive = (a: Agent) => a.runtimeStatus === 'running' || a.runtimeStatus === 'awaiting_approval';
+  const pinned = visible.filter(a => a.isPinned);
+  if (pinned.length) return [...pinned, ...visible.filter(a => !a.isPinned && isLive(a))];
+  return [...visible.filter(isLive), ...visible.filter(a => !isLive(a))].slice(0, 6);
 }
 
 export function AgentLinks({ agents, selected }: { agents: Agent[]; selected?: string }) {
@@ -140,7 +149,7 @@ export function Header({ desktop, agents, visible, agentId, unreadCount, pending
   </nav>;
   return <>
     <header className={desktop ? 'sidebar' : 'topbar'}>
-      <Link href="/" className="home" aria-label="Z 首页"><Brand /></Link>
+      <Link href="/" className="home" aria-label="Atline 首页"><Brand /></Link>
       {desktop ? navigation : <SearchBox agents={agents} />}
       {!desktop && onTodos && <button className="icon-btn" aria-label="待办事项" title="待办事项" onClick={onTodos}>
         <ListChecks size={20} />
@@ -149,8 +158,11 @@ export function Header({ desktop, agents, visible, agentId, unreadCount, pending
         <Plus size={20} /><span className="nav-label">{desktop ? '新建 Agent' : '新建'}</span>
       </button>
       {desktop && !compact && <div className="shortcuts">
-        <h2>我的 Agent</h2>
-        {visible.length ? <AgentLinks agents={visible} selected={agentId} />
+        <div className="shortcuts-heading">
+          <h2>我的 Agent</h2>
+          <Link href="/lists">管理全部（共 {visible.length} 位）</Link>
+        </div>
+        {visible.length ? <AgentLinks agents={selectSidebarAgents(agents)} selected={agentId} />
           : <p className="muted">还没有接入 Agent</p>}
       </div>}
       <button className={'settings-btn ' + (desktop ? 'settings-link' : 'icon-btn')} aria-label="设置"

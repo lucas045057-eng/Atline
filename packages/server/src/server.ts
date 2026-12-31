@@ -1,12 +1,14 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
 import { z } from 'zod';
 import {
-  type AdapterType, ApprovalDecisionInputSchema, CreateCommentInputSchema, CreateDirectMessageInputSchema,
+  type AdapterType, ApprovalDecisionInputSchema, BatchAgentsActionSchema, DeleteAgentInputSchema,
+  CreateCommentInputSchema, CreateDirectMessageInputSchema,
   CreatePostInputSchema, FeedTabSchema, CreateAgentListInputSchema, UpdateAgentListInputSchema,
   RolloverCommitInputSchema, CreateSkillInputSchema, InspectSkillPathInputSchema, UpdateSkillInputSchema,
   CreateTodoInputSchema, UpdateTodoInputSchema, UpdateAutonomousGlobalSettingsInputSchema,
@@ -22,11 +24,12 @@ import { openDatabase } from './db/database.js';
 import { databasePath } from './db/path.js';
 import { lanSwitch } from './listener.js';
 import { McpServer } from './mcp/server.js';
+import { deleteAgentRows, previewAgentDeletion } from './services/agentDeletion.js';
 import { AgentService, parseAgentCreate } from './services/agentService.js';
 import { AutonomousService, type AutonomousServiceOptions } from './services/autonomousService.js';
 import { BookmarkService } from './services/bookmarkService.js';
 import { ListService } from './services/listService.js';
-import { NotificationService } from './services/notificationService.js';
+import { broadcastNotifications, NotificationService } from './services/notificationService.js';
 import { ApprovalService } from './services/approvalService.js';
 import { ChatService } from './services/chatService.js';
 import { discoverCliSessions } from './services/cliSessionDiscovery.js';
@@ -37,15 +40,16 @@ import { NativeSkillService, type NativeSkillOptions } from './services/nativeSk
 import { readMyProfile } from './services/profileReader.js';
 import { ProviderRegistry, type ProviderRegistryOptions } from './services/providerRegistry.js';
 import { RunOrchestrator } from './services/runOrchestrator.js';
+import { assertWorkspaceAvailable, withWorkspaceChange } from './services/runQueue.js';
 import { SearchService } from './services/searchService.js';
 import { SettingsService } from './services/settingsService.js';
 import { SkillService } from './services/skillService.js';
 import { SseHub } from './services/sseHub.js';
 import { TodoService } from './services/todoService.js';
 import { UploadService } from './services/uploadService.js';
-import { WorktreeService } from './services/worktreeService.js';
+import { assertWorktreeDeleteSafe, WorktreeService } from './services/worktreeService.js';
 import { registerStatic } from './static.js';
-import { cookieOptions, LEGACY_SESSION_COOKIE, SESSION_COOKIE } from './utils/crypto.js';
+import { cookieOptions, LEGACY_SESSION_COOKIES, SESSION_COOKIE } from './utils/crypto.js';
 import { HttpError } from './utils/errors.js';
 import type { LoginRateLimiterOptions } from './utils/loginRateLimiter.js';
 import { checkRequestOriginAndHost, normalizeIp } from './utils/requestGuard.js';
@@ -71,7 +75,8 @@ export interface AppOptions {
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const loopbacks = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const isLocal = (req: FastifyRequest) => loopbacks.has(req.raw.socket?.remoteAddress ?? '');
-const session = (req: FastifyRequest) => req.cookies[SESSION_COOKIE] ?? req.cookies[LEGACY_SESSION_COOKIE];
+const session = (req: FastifyRequest) => req.cookies[SESSION_COOKIE]
+  ?? LEGACY_SESSION_COOKIES.map(name => req.cookies[name]).find(Boolean);
 const publicRoutes = new Set(['GET /api/auth/status', 'POST /api/auth/login', 'GET /api/health']);
 const feedQuery = z.object({
   listId: z.string().min(1).optional(), tag: z.string().optional(),
@@ -127,7 +132,7 @@ export async function createApp(options: AppOptions = {}) {
   const uploads = new UploadService(db, uploadsRoot);
   const search = new SearchService(db);
   const approvals = new ApprovalService(db, agents, sse, run => orchestrator.notifyQueued(run));
-  const mcp = new McpServer(db, feed, approvals, sse, () => 'http://127.0.0.1:' + settings.port + '/mcp');
+  const mcp = new McpServer(db, feed, approvals, sse, () => 'http://127.0.0.1:' + settings.port + '/mcp', uploads);
   const adapters: Record<AdapterType, AgentAdapter> = {
     claude_code: new ClaudeCodeAdapter({ tempDir: dataDir }),
     codex_cli: new CodexCliAdapter(),
@@ -136,7 +141,7 @@ export async function createApp(options: AppOptions = {}) {
     ...options.adapters,
   };
   const orchestrator = new RunOrchestrator(db, agents, feed, approvals, sse, mcp, adapters,
-    uploadsRoot, worktrees, skills, nativeSkills, agentId => autonomous.preempt(agentId));
+    uploadsRoot, worktrees, skills, nativeSkills, agentId => autonomous.preempt(agentId), uploads);
   const autonomous = new AutonomousService(db, agents, settings, feed, adapters, sse, dataDir,
     agentId => orchestrator.isBusy(agentId), options.autonomousOptions);
   const cron = new CronService(db, agents, orchestrator);
@@ -265,7 +270,80 @@ export async function createApp(options: AppOptions = {}) {
   app.get('/api/agents', async () => agents.list());
   app.post('/api/agents', async (req, reply) =>
     reply.code(201).send(await worktrees.create(parseAgentCreate(req.body))));
+  app.post('/api/agents/batch', async req => {
+    const input = BatchAgentsActionSchema.parse(req.body);
+    switch (input.action) {
+      case 'lifecycle':
+        for (const id of input.agentIds) assertWorkspaceAvailable(db, id);
+        agents.batchSetLifecycle(input.agentIds, input.status);
+        break;
+      case 'pin':
+        agents.batchSetPinned(input.agentIds, input.isPinned);
+        break;
+      case 'addToList':
+        lists.addAgents(input.listId, input.agentIds);
+        break;
+      case 'removeFromList':
+        lists.removeAgents(input.listId, input.agentIds);
+        break;
+    }
+    return { ok: true };
+  });
   app.get<ById>('/api/agents/:id', async req => agents.get(req.params.id));
+  app.get<ById>('/api/agents/:id/delete-preview', async req =>
+    previewAgentDeletion(db, agents.get(req.params.id), orchestrator, worktrees));
+  app.delete<ById>('/api/agents/:id', {
+    preParsing: async (req, _reply, payload) => {
+      // Fastify rejects empty application/json before the optional body reaches the handler.
+      const headers = req.headers;
+      if (Number(headers['content-length']) > 0 ||
+        headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return payload;
+      delete headers['content-length'];
+      return Readable.from((async function* () {
+        let empty = true;
+        for await (const chunk of payload) {
+          empty = false;
+          yield chunk;
+        }
+        if (empty) yield Buffer.from('{}');
+      })());
+    },
+  }, async req => {
+    const { id } = req.params;
+    const input = DeleteAgentInputSchema.parse(req.body === undefined ? {} : req.body);
+    return withWorkspaceChange(db, id, async () => {
+      const agent = agents.get(id);
+      orchestrator.assertSegmentReady(id);
+      if (agent.worktreeEnabled) {
+        assertWorktreeDeleteSafe(await worktrees.inspectForDelete(agent), input.forceWorktree);
+      }
+
+      cron.remove(id);
+      let removed;
+      try {
+        await autonomous.preempt(id);
+        await orchestrator.stopAgent(id);
+        await acp.disposeAgent?.(id);
+        nativeSkills.clear(id);
+        if (agent.worktreeEnabled) await worktrees.removeForDelete(agent, { force: Boolean(input.forceWorktree) });
+        removed = deleteAgentRows(db, agents, settings, id, Boolean(input.deletePosts));
+      } catch (error) {
+        if (db.prepare('SELECT 1 FROM agents WHERE id=?').get(id)) cron.rebuild(agents.get(id));
+        throw error;
+      }
+
+      const { storedRelPaths, deletedPostIds, cancelled } = removed;
+      if (cancelled) orchestrator.onThreadsDeleted(cancelled.approvalIds, cancelled.runIds);
+      await uploads.deleteFiles(storedRelPaths);
+      autonomous.onAgentDeleted();
+      sse.broadcast({ type: 'agent.deleted', data: { id, ...(deletedPostIds.length ? { deletedPostIds } : {}) } });
+      lists.publish();
+      skills.publish();
+      broadcastNotifications(db, sse);
+      sse.broadcast({ type: 'attention.count', data: { count: feed.getAttentionCount() } });
+      return { ok: true, id, deletedPostIds };
+    }).finally(() => orchestrator.wake());
+  });
   app.get<ById>('/api/agents/:id/native-skills', async req => {
     const { refresh } = z.object({ refresh: z.enum(['0', '1']).optional() }).parse(req.query);
     const agent = agents.get(req.params.id);
@@ -275,13 +353,17 @@ export async function createApp(options: AppOptions = {}) {
       }
       throw error;
     });
+    assertWorkspaceAvailable(db, agent.id);
     return nativeSkills.listForAgent({ ...agent, workspacePath }, { refresh: refresh === '1' });
   });
   app.patch<ById>('/api/agents/:id', async req => worktrees.update(req.params.id, UpdateAgentInputSchema.parse(req.body)));
   app.get<ById>('/api/agents/:id/worktree', async req => worktrees.inspect(req.params.id));
   app.post<ById>('/api/agents/:id/worktree/cleanup', async req =>
     worktrees.cleanup(req.params.id, WorktreeCleanupInputSchema.parse(req.body === undefined ? {} : req.body)));
-  app.post<ById>('/api/agents/:id/lifecycle', async req => agents.setLifecycle(req.params.id, lifecycle.parse(req.body)));
+  app.post<ById>('/api/agents/:id/lifecycle', async req => {
+    assertWorkspaceAvailable(db, req.params.id);
+    return agents.setLifecycle(req.params.id, lifecycle.parse(req.body));
+  });
   app.get<ById>('/api/agents/:id/turns', async req => agents.turns(req.params.id));
   app.get<ById>('/api/agents/:id/runs', async req => agents.runs(req.params.id));
   app.get<ById>('/api/agents/:id/autonomous/status', async req => autonomous.status(req.params.id));
@@ -360,7 +442,7 @@ export async function createApp(options: AppOptions = {}) {
     if (!file) throw new HttpError(400, '请选择要上传的文件');
     return reply.code(201).send(await uploads.save(file, purpose));
   });
-  app.get<ById>('/api/uploads/:id', async (req, reply) => uploads.send(req.params.id, reply));
+  app.get<ById>('/api/uploads/:id', async (req, reply) => uploads.send(req.params.id, req, reply));
 
   app.get('/api/settings', async req => settings.publicSettings(isLocal(req)));
   app.patch('/api/settings', async req => {
@@ -389,7 +471,9 @@ export async function createApp(options: AppOptions = {}) {
   });
   app.post('/api/auth/logout', async (req, reply) => {
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
-    if (req.cookies[LEGACY_SESSION_COOKIE]) reply.clearCookie(LEGACY_SESSION_COOKIE, { path: '/' });
+    for (const name of LEGACY_SESSION_COOKIES) {
+      if (req.cookies[name] !== undefined) reply.clearCookie(name, { path: '/' });
+    }
     return { ok: true };
   });
   registerStatic(app, options.webDist ?? join(root, 'packages', 'web', 'dist'));

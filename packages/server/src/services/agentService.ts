@@ -66,7 +66,7 @@ function agentFromRow(row: Row): Agent {
   const handleAliases: string[] = JSON.parse(String(row.handle_aliases));
   return AgentSchema.parse({
     id: row.id, handle: row.handle, displayName: row.display_name, avatar: row.avatar, bio: row.bio,
-    ...(handleAliases.length && { handleAliases }),
+    isPinned: Boolean(row.is_pinned), ...(handleAliases.length && { handleAliases }),
     autonomous: row.autonomous_config_json == null ? undefined : JSON.parse(String(row.autonomous_config_json)),
     category: row.category, adapterType: row.adapter_type, lifecycleStatus: row.lifecycle_status,
     runtimeStatus: row.runtime_status, workspacePath: row.workspace_path, permissionMode: row.permission_mode,
@@ -189,7 +189,7 @@ export class AgentService {
   }
 
   notifySkillsChanged(agentIds: string[]) {
-    for (const id of agentIds) this.sse.broadcast({ type: 'agent.updated', data: this.get(id) });
+    for (const id of agentIds) this.publish(id);
   }
 
   create(input: CreateAgentInput | ProviderAgentInput, id: string = randomUUID(), tree?: WorktreeBinding): { agent: Agent } {
@@ -202,14 +202,15 @@ export class AgentService {
         (id,handle,display_name,avatar,bio,category,adapter_type,workspace_path,permission_mode,
          session_ref,system_prompt,adapter_config_json,
          cron_expr,cron_prompt,cron_enabled,cron_catch_up_enabled,created_at,updated_at,
-         worktree_enabled,worktree_path,worktree_branch,worktree_base_ref)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+         worktree_enabled,worktree_path,worktree_branch,worktree_base_ref,is_pinned)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, this.handle(id, a.displayName, a.handle), a.displayName, a.avatar ?? '🤖', a.bio ?? '', a.category ?? 'general',
         a.adapterType, a.workspacePath, a.permissionMode ?? 'full_access', this.sessionRef(a, id),
         a.systemPrompt ?? '', JSON.stringify(a.adapterConfig),
         a.cronExpr ?? null, a.cronPrompt ?? null, Number(a.cronEnabled ?? false),
         Number(a.cronCatchUpEnabled ?? true), now, now,
         Number(!!tree), tree?.worktreePath ?? null, tree?.worktreeBranch ?? null, tree?.worktreeBaseRef ?? null,
+        Number(Boolean(a.isPinned)),
       );
       if (a.autonomous) this.saveAutonomousConfig(id, a.autonomous);
       if (a.skillIds?.length) this.syncSkills(id, a.skillIds);
@@ -221,23 +222,28 @@ export class AgentService {
   }
 
   update(id: string, input: UpdateAgentInput, binding?: WorktreeBinding | null): Agent {
-    const executionChanged = transaction(this.db, () => this.updateRow(id, input, binding));
+    const patch = UpdateAgentInputSchema.parse(input);
+    if (binding === undefined && patch.isPinned !== undefined && Object.keys(patch).length === 1) {
+      return this.batchSetPinned([id], patch.isPinned)[0]!;
+    }
+    const executionChanged = transaction(this.db, () => this.updateRow(id, patch, binding));
     if (executionChanged) this.onExecutionChange?.(id);
     return this.changed(id);
   }
 
   private updateRow(id: string, input: UpdateAgentInput, binding?: WorktreeBinding | null) {
     const old = this.get(id);
-    const { skillIds, autonomous, ...changes } = UpdateAgentInputSchema.parse(input);
+    const { skillIds, autonomous, ...changes } = input;
     const displayName = changes.displayName ?? old.displayName;
     const requested = changes.handle ?? (displayName === old.displayName ? old.handle : undefined);
     const handle = this.handle(id, displayName, requested);
     const profileOnly = binding === undefined && Object.keys(changes).every(key =>
-      ['displayName', 'handle', 'avatar', 'bio'].includes(key));
+      ['displayName', 'handle', 'avatar', 'bio', 'isPinned'].includes(key));
     let executionChanged = false;
     if (profileOnly) {
-      this.db.prepare('UPDATE agents SET handle=?,display_name=?,avatar=?,bio=?,updated_at=? WHERE id=?')
-        .run(handle, displayName, changes.avatar ?? old.avatar, changes.bio ?? old.bio, new Date().toISOString(), id);
+      this.db.prepare('UPDATE agents SET handle=?,display_name=?,avatar=?,bio=?,is_pinned=?,updated_at=? WHERE id=?')
+        .run(handle, displayName, changes.avatar ?? old.avatar, changes.bio ?? old.bio,
+          Number(changes.isPinned ?? old.isPinned), new Date().toISOString(), id);
     } else {
       executionChanged = this.updateSettings(old, { ...changes, handle }, binding);
     }
@@ -288,11 +294,12 @@ export class AgentService {
         cron_expr=?,cron_prompt=?,cron_enabled=?,cron_catch_up_enabled=?,updated_at=?,
         worktree_enabled=?,worktree_path=?,worktree_branch=?,
         ${clearState ? 'prompt_state_json=NULL, context_usage_json=NULL,' : ''}
-        worktree_base_ref=? WHERE id=?`).run(
+        worktree_base_ref=?,is_pinned=? WHERE id=?`).run(
       a.handle, a.displayName, a.avatar, a.bio, a.category, a.adapterType, a.workspacePath,
       a.permissionMode, this.sessionRef(a, id), a.systemPrompt, JSON.stringify(a.adapterConfig), a.cronExpr,
       a.cronPrompt, Number(a.cronEnabled), Number(a.cronCatchUpEnabled), new Date().toISOString(),
-      Number(!!tree), tree?.worktreePath ?? null, tree?.worktreeBranch ?? null, tree?.worktreeBaseRef ?? null, id,
+      Number(!!tree), tree?.worktreePath ?? null, tree?.worktreeBranch ?? null, tree?.worktreeBaseRef ?? null,
+      Number(a.isPinned), id,
     );
     return executionChanged;
   }
@@ -312,18 +319,40 @@ export class AgentService {
     return applyProviderDefaults({ adapterType: runtime.adapterType, adapterConfig }).adapterConfig;
   }
 
-  private changed(id: string): Agent {
+  private publish(id: string): Agent {
     const agent = this.get(id);
     this.sse.broadcast({ type: 'agent.updated', data: agent });
+    return agent;
+  }
+
+  private changed(id: string): Agent {
+    const agent = this.publish(id);
     this.onChange?.(agent);
     return agent;
   }
 
+  private batchUpdate(agentIds: string[], column: 'is_pinned' | 'lifecycle_status', value: number | LifecycleStatus) {
+    const ids = JSON.stringify(agentIds);
+    transaction(this.db, () => {
+      const missing = this.db.prepare('SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM agents)').get(ids);
+      if (missing) throw new HttpError(404, 'Agent 不存在');
+      this.db.prepare(`UPDATE agents SET ${column}=?, updated_at=? WHERE id IN (SELECT value FROM json_each(?))`)
+        .run(value, new Date().toISOString(), ids);
+    });
+  }
+
+  batchSetPinned(agentIds: string[], isPinned: boolean): Agent[] {
+    this.batchUpdate(agentIds, 'is_pinned', Number(isPinned));
+    return agentIds.map(id => this.publish(id));
+  }
+
   setLifecycle(id: string, status: LifecycleStatus) {
-    this.row(id);
-    this.db.prepare('UPDATE agents SET lifecycle_status=?, updated_at=? WHERE id=?')
-      .run(LifecycleStatusSchema.parse(status), new Date().toISOString(), id);
-    return this.changed(id);
+    return this.batchSetLifecycle([id], status)[0]!;
+  }
+
+  batchSetLifecycle(agentIds: string[], status: LifecycleStatus): Agent[] {
+    this.batchUpdate(agentIds, 'lifecycle_status', LifecycleStatusSchema.parse(status));
+    return agentIds.map(id => this.changed(id));
   }
 
   activeRuns() {

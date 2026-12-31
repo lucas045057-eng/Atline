@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent, AgentList, Skill, SseEvent, UpdateAgentListInput } from '@z/shared';
-import { ArrowDown, ArrowUp, ChevronLeft, Pencil, Pin, PinOff, Plus, Trash2 } from 'lucide-react';
-import { api, errorText, patch, post } from './api';
-import { EmptyState } from './EmptyState';
+import { ArrowDown, ArrowUp, ChevronLeft, Pencil, Pin, PinOff, Trash2, UserPlus } from 'lucide-react';
+import { api, del, errorText, patch, post } from './api';
+import { AgentDirectory } from './AgentDirectory';
 import { Link } from './navigation';
 import { PostComposer } from './PostComposer';
 import { Avatar, Modal } from './ui';
@@ -16,12 +16,14 @@ interface Props {
   lists: AgentList[];
   agents: Agent[];
   skills?: Skill[];
+  onCreate: () => void;
   onEvent: (event: SseEvent) => void;
   children?: ReactNode;
 }
 
 interface EditorProps {
   list?: AgentList;
+  membersOnly?: boolean;
   agents: Agent[];
   full: boolean;
   pending: boolean;
@@ -30,30 +32,38 @@ interface EditorProps {
   onSave: (input: UpdateAgentListInput) => void;
 }
 
-function ListEditor({ list, agents, full, pending, error, onClose, onSave }: EditorProps) {
+function ListEditor({ list, membersOnly, agents, full, pending, error, onClose, onSave }: EditorProps) {
   const [changes, setChanges] = useState<UpdateAgentListInput>({});
-  const { name = '', description = '', isPinned = false, agentIds = [] } = { ...list, ...changes };
+  const { name = '', description = '', isPinned = false } = { ...list, ...changes };
+  const existing = membersOnly ? list?.agentIds ?? [] : [];
+  const agentIds = membersOnly
+    ? (changes.agentIds ?? []).filter(id => !existing.includes(id) && agents.some(agent => agent.id === id))
+    : changes.agentIds ?? list?.agentIds ?? [];
   const limited = full && !list?.isPinned;
-  const valid = Boolean(name.trim()) && !(limited && isPinned) && (!list || Object.keys(changes).length > 0);
-  return <Modal title={list ? '编辑列表' : '新建列表'} onClose={onClose} busy={pending} unsaved={Object.keys(changes).length > 0}>
+  const valid = membersOnly ? agentIds.length > 0
+    : Boolean(name.trim()) && !(limited && isPinned) && (!list || Object.keys(changes).length > 0);
+  return <Modal title={membersOnly ? '添加成员' : list ? '编辑列表' : '新建列表'}
+    onClose={onClose} busy={pending} unsaved={Object.keys(changes).length > 0}>
     <form onSubmit={event => {
       event.preventDefault();
       if (!valid || pending) return;
       // Save only edited fields so an incoming list update can still change the others.
-      onSave(list ? { ...changes, name: changes.name?.trim() }
+      onSave(membersOnly ? { agentIds } : list ? { ...changes, name: changes.name?.trim() }
         : { name: name.trim(), description, isPinned, agentIds });
     }}>
       <fieldset className="list-editor" disabled={pending}>
-        <label className="field">列表名称
-          <input required maxLength={40} value={name} placeholder="例如，每日简报"
-            onChange={e => setChanges({ ...changes, name: e.target.value })} />
-        </label>
-        <label className="field">描述
-          <textarea rows={2} maxLength={200} placeholder="选填" value={description}
-            onChange={e => setChanges({ ...changes, description: e.target.value })} />
-        </label>
+        {!membersOnly && <>
+          <label className="field">列表名称
+            <input required maxLength={40} value={name} placeholder="例如，每日简报"
+              onChange={e => setChanges({ ...changes, name: e.target.value })} />
+          </label>
+          <label className="field">描述
+            <textarea rows={2} maxLength={200} placeholder="选填" value={description}
+              onChange={e => setChanges({ ...changes, description: e.target.value })} />
+          </label>
+        </>}
         <fieldset className="member-picker">
-          <legend>选择成员 <span className="muted">已选 {agentIds.length} 位</span></legend>
+          <legend>选择成员 <span className="muted">已选 {existing.length + agentIds.length} 位</span></legend>
           <div>
             {agents.map(agent => <label key={agent.id}>
               <Avatar avatar={agent.avatar} size={34} />
@@ -62,31 +72,32 @@ function ListEditor({ list, agents, full, pending, error, onClose, onSave }: Edi
                 <small className="block muted truncate">@{agent.handle}</small>
               </span>
               {agent.lifecycleStatus === 'archived' && <small className="muted shrink-0">已归档</small>}
-              <input type="checkbox" checked={agentIds.includes(agent.id)}
+              <input type="checkbox" checked={existing.includes(agent.id) || agentIds.includes(agent.id)}
+                disabled={existing.includes(agent.id)}
                 onChange={e => setChanges({ ...changes, agentIds: e.target.checked
                   ? [...agentIds, agent.id] : agentIds.filter(id => id !== agent.id) })} />
             </label>)}
             {!agents.length && <p className="muted">还没有 Agent，可以稍后再添加成员。</p>}
           </div>
         </fieldset>
-        <div>
+        {!membersOnly && <div>
           <label className="list-pin-option">
             <input type="checkbox" checked={isPinned} disabled={limited && !isPinned}
               onChange={e => setChanges({ ...changes, isPinned: e.target.checked })} />置顶到首页顶部
           </label>
           {limited && <p className="muted">{pinLimit}，请先取消一个置顶。</p>}
-        </div>
+        </div>}
         {error && <p role="alert" className="error">{error}</p>}
         <button className="btn primary self-end" disabled={!valid || pending}>
-          {pending ? '保存中…' : list ? '保存修改' : '创建列表'}
+          {pending ? '保存中…' : membersOnly ? '添加成员' : list ? '保存修改' : '创建列表'}
         </button>
       </fieldset>
     </form>
   </Modal>;
 }
 
-export function ListsPage({ listId, lists, agents, skills, onEvent, children }: Props) {
-  const [editor, setEditor] = useState<{ id?: string }>();
+export function ListsPage({ listId, lists, agents, skills, onCreate, onEvent, children }: Props) {
+  const [editor, setEditor] = useState<{ id?: string; membersOnly?: boolean }>();
   const [confirming, setConfirming] = useState<string>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -131,15 +142,21 @@ export function ListsPage({ listId, lists, agents, skills, onEvent, children }: 
     });
   }
 
-  function openEditor(id?: string) {
+  function openEditor(id?: string, membersOnly = false) {
     setError('');
     setConfirming(undefined);
-    setEditor({ id });
+    setEditor({ id, membersOnly });
   }
 
   function actions(list: AgentList) {
     const index = pinned.indexOf(list);
     const limited = !list.isPinned && full;
+    if (!detail && confirming === list.id) return <div className="list-confirm">
+      <p>删除这个列表？成员和动态都会保留。</p>
+      <button className="btn" disabled={pending} onClick={() => setConfirming(undefined)}>取消</button>
+      <button className="btn danger" disabled={pending}
+        onClick={() => void run(() => del(endpoint(list.id)))}>确认删除</button>
+    </div>;
     return <div className="list-actions">
       <button aria-pressed={list.isPinned} disabled={pending || limited} title={limited ? pinLimit : undefined}
         onClick={() => void run(() => patch(endpoint(list.id), { isPinned: !list.isPinned }))}>
@@ -151,7 +168,10 @@ export function ListsPage({ listId, lists, agents, skills, onEvent, children }: 
         <button className="list-arrow" aria-label="下移" title="下移" disabled={pending || index === pinned.length - 1}
           onClick={() => move(index, 1)}><ArrowDown size={17} /></button>
       </>}
-      <button className="list-edit" disabled={pending} onClick={() => openEditor(list.id)}><Pencil size={15} />编辑</button>
+      <button className="list-edit" disabled={pending} onClick={() => openEditor(list.id)}><Pencil size={15} />{detail ? '编辑' : '编辑列表'}</button>
+      {!detail && <button disabled={pending} onClick={() => openEditor(list.id, true)}>
+        <UserPlus size={16} />添加成员
+      </button>}
       {!detail && <button className="list-delete" disabled={pending} onClick={() => setConfirming(list.id)}>
         <Trash2 size={15} />删除
       </button>}
@@ -163,37 +183,9 @@ export function ListsPage({ listId, lists, agents, skills, onEvent, children }: 
   }
 
   function renderLists() {
-    if (!listId) return (
-      <section className="list-page">
-        <header>
-          <h1>列表</h1>
-          <button className="btn primary" disabled={pending} onClick={() => openEditor()}>
-            <Plus size={17} />新建列表
-          </button>
-        </header>
-        {full && <p className="muted text-sm">首页已置顶 5 个列表。取消一个置顶后，可以换上其他列表。</p>}
-        {!lists.length && <div className="feed-sheet">
-          <EmptyState kind="lists" title="还没有列表">
-            把几个 Agent 放进同一个列表，集中查看它们发布或被提及的动态。
-          </EmptyState>
-        </div>}
-        {[...pinned, ...lists.filter(list => !list.isPinned)].map(list =>
-          <article key={list.id} className="card list-card" aria-label={list.name}>
-            <h2><Link href={'/lists/' + encodeURIComponent(list.id)}>{list.name}</Link></h2>
-            {list.description && <p className="list-description">{list.description}</p>}
-            <div className="list-members">
-              {members(list).slice(0, 5).map(agent => <Avatar key={agent.id} avatar={agent.avatar} size={28} />)}
-              <span>{list.agentIds.length} 位成员</span>
-            </div>
-            {confirming === list.id ? <div className="list-confirm">
-              <p>删除这个列表？成员和动态都会保留。</p>
-              <button className="btn" disabled={pending} onClick={() => setConfirming(undefined)}>取消</button>
-              <button className="btn danger" disabled={pending}
-                onClick={() => void run(() => api(endpoint(list.id), { method: 'DELETE' }))}>确认删除</button>
-            </div> : actions(list)}
-          </article>)}
-      </section>
-    );
+    if (!listId) return <AgentDirectory agents={agents} lists={lists} onCreate={onCreate} onEvent={onEvent}
+      pending={pending} onNewList={() => openEditor()} listActions={actions}
+      onGroupChange={() => { setConfirming(undefined); setError(''); }} />;
     if (!detail) return <p role="status" className="loading">列表不存在，可能已被删除。</p>;
     return <>
       <section className="feed-sheet list-detail">
@@ -222,8 +214,14 @@ export function ListsPage({ listId, lists, agents, skills, onEvent, children }: 
     </div>}
     {!showEditor && error && <p role="alert" className="error my-3">{error}</p>}
     {renderLists()}
-    {showEditor && <ListEditor list={editing} agents={agents} full={full} pending={pending} error={error}
+    {showEditor && <ListEditor list={editing} membersOnly={editor.membersOnly} agents={agents} full={full} pending={pending} error={error}
       onClose={() => { setEditor(undefined); setError(''); }}
-      onSave={input => void run(() => editing ? patch(endpoint(editing.id), input) : post('/api/lists', input))} />}
+      onSave={input => void run(() => {
+        if (!editing) return post('/api/lists', input);
+        if (editor.membersOnly) return post('/api/agents/batch', {
+          action: 'addToList', agentIds: input.agentIds, listId: editing.id,
+        });
+        return patch(endpoint(editing.id), input);
+      })} />}
   </>;
 }

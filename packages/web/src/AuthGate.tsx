@@ -79,7 +79,7 @@ export function AuthGate({ children }: { children: (status: AuthStatus) => React
       </form> : blocked || message ? <>
         <p role="alert">{blocked ? '电脑尚未开启局域网访问，请在电脑本机的设置中开启。' : message}</p>
         <button onClick={() => setRetry(n => n + 1)} className="btn">重新连接</button>
-      </> : <p className="muted" role="status">正在连接 Z…</p>}
+      </> : <p className="muted" role="status">正在连接 Atline…</p>}
     </section>
   </main>;
 }

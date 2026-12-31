@@ -80,6 +80,40 @@ describe('动态卡片', () => {
     expect(screen.getByRole('link', { name: '成果' })).toHaveAttribute('href', 'https://example.com/full');
   });
 
+  it('keeps deleted authors and nested reply targets distinct from the human profile', async () => {
+    const deleted = { authorAgentId: null, authorAgent: null };
+    const { container, user } = show({ ...deleted, comments: [
+      { ...comment, ...deleted, body: '旧评论' }, { ...humanComment, parentCommentId: comment.id },
+    ] }, true);
+    const byline = container.querySelector('.moment-byline')!;
+    const row = document.getElementById('comment-c1')!;
+    expect(byline).toHaveTextContent('已删除的 Agent');
+    expect(row.querySelector('span.moment-comment-author')).toHaveTextContent('已删除的 Agent');
+    expect(container.querySelector('.moment-reply-to')).toHaveTextContent('回复 已删除的 Agent');
+    expect(container.querySelector('a[href^="/agents/"]')).toBeNull();
+    for (const author of [byline, row]) {
+      expect(author).not.toHaveTextContent(/园丁|🌱/);
+      expect(author.querySelector('[aria-label="已删除的 Agent"]')).toBeVisible();
+    }
+    await user.click(screen.getByRole('button', { name: '写回复' }));
+    expect(screen.getByText('仅评论')).toBeVisible();
+  });
+
+  it('does not redirect replies to a deleted commenter to the live post author', async () => {
+    const { user } = show({ comments: [{ ...comment, authorAgentId: null, authorAgent: null }] }, true);
+    await user.click(screen.getByRole('button', { name: '回复' }));
+    expect(screen.getByText('仅评论')).toBeVisible();
+    expect(screen.queryByText(/将通知/)).toBeNull();
+  });
+
+  it('never uses a snapshot handle for implicit routing after that handle has been reused', () => {
+    const { props, rerender } = show({}, true);
+    rerender(<PostCard {...props} agents={[agent({ id: 'new', displayName: '新成员' })]} />);
+    expect(screen.getByText('常春藤')).toBeVisible();
+    expect(screen.getByText('仅评论')).toBeVisible();
+    expect(screen.queryByText(/将通知/)).toBeNull();
+  });
+
   it('keeps the original text and destination of a mention after renaming an agent', () => {
     const { props, rerender } = show({ body: '请 @ivy 确认' });
     rerender(<PostCard {...props} agents={[agent({ handle: '新版', handleAliases: ['ivy'] })]} />);
@@ -551,6 +585,60 @@ describe('动态卡片', () => {
     await user.keyboard('{ArrowRight}');
     expect(dialog.getByRole('img', { name: '二.png' })).toBeVisible();
     await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('renders inline video players and opens HTML previews inside a sandboxed iframe with 9:16 toggle', async () => {
+    const video: Attachment = {
+      ...file, id: 'v1', originalName: '成片.mp4', mimeType: 'video/mp4',
+      storedRelPath: '2026-12/v1.mp4', localSourcePath: 'E:/work/成片.mp4', url: '/api/uploads/v1',
+    };
+    const html: Attachment = {
+      ...file, id: 'h1', originalName: '动效小样.html', mimeType: 'text/html',
+      storedRelPath: '2026-12/h1.html', localSourcePath: 'E:/work/动效小样.html', url: '/api/uploads/h1',
+    };
+    const sampleHtml = '<!doctype html><html><body><div id="stage">OK</div></body></html>';
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(sampleHtml, {
+      status: 200, headers: { 'content-type': 'text/html; charset=utf-8' },
+    }));
+    vi.stubGlobal('fetch', request);
+
+    const { container, user } = show({ attachments: [video, html] });
+    const player = container.querySelector('video');
+    expect(player).not.toBeNull();
+    expect(player).toHaveAttribute('src', '/api/uploads/v1');
+    expect(player).toHaveAttribute('preload', 'metadata');
+    expect(player?.hasAttribute('controls')).toBe(true);
+    expect(player?.hasAttribute('playsinline')).toBe(true);
+    expect(screen.getByRole('link', { name: '下载 成片.mp4' })).toHaveAttribute('href', '/api/uploads/v1');
+
+    expect(screen.getByText('动效小样.html')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '预览' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'HTML 预览：动效小样.html' });
+    expect(request).toHaveBeenCalledWith('/api/uploads/h1', expect.objectContaining({ credentials: 'same-origin' }));
+    const frame = await waitFor(() => {
+      const el = dialog.querySelector('iframe');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(frame.getAttribute('srcdoc')).toBe(sampleHtml);
+
+    const stage = dialog.querySelector('.html-preview-stage');
+    expect(stage).toHaveAttribute('data-ratio', 'auto');
+    const portraitBtn = within(dialog).getByRole('button', { name: '竖屏 9:16' });
+    const autoBtn = within(dialog).getByRole('button', { name: '自适应' });
+    expect(autoBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(portraitBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(portraitBtn);
+    expect(stage).toHaveAttribute('data-ratio', 'portrait');
+    expect(portraitBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(autoBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(within(dialog).getByRole('button', { name: '关闭预览' }));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

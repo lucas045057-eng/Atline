@@ -12,9 +12,16 @@ const preview: InspectedSkill = {
 };
 const linked: Skill = { ...skill, sourceMode: 'linked', sourcePath: preview.resolvedPath, content: '', agentIds: ['a1'] };
 
+const agents = [
+  agent(),
+  agent({ id: 'a2', handle: 'sun', displayName: '向日葵' }),
+  agent({ id: 'a3', handle: 'pine', displayName: '松树', lifecycleStatus: 'archived' }),
+  agent({ id: 'a4', handle: 'oak', displayName: '橡树', lifecycleStatus: 'archived' }),
+];
+
 function Page({ initial = [], local = true }: { initial?: Skill[]; local?: boolean }) {
   const [skills, setSkills] = useState(initial);
-  return <SkillsPage skills={skills} agents={[agent()]} isLoopback={local} onEvent={event => {
+  return <SkillsPage skills={skills} agents={agents} isLoopback={local} onEvent={event => {
     if (event.type === 'skills.updated') setSkills(event.data);
   }} />;
 }
@@ -31,6 +38,7 @@ function respondWith(skills: Skill[], inspected = preview) {
 
 const button = (name: string) => screen.getByRole('button', { name });
 const field = (name: string) => screen.getByRole('textbox', { name });
+const member = (name: RegExp) => screen.getByRole('checkbox', { name });
 const bodyLabel = '技能正文 (Markdown)';
 
 it('starts empty and creates an inline skill with a server-generated slug', async () => {
@@ -124,11 +132,10 @@ it.each(['inline', 'linked'] as const)('previews a folder and imports it as %s',
   expect(field('简介')).toHaveValue('检查代码与测试');
   await user.clear(field('调用标识'));
   await user.type(field('调用标识'), 'review');
-  if (sourceMode === 'linked') {
-    await user.click(screen.getByRole('radio', { name: /关联原路径/ }));
-    expect(screen.queryByLabelText(bodyLabel)).toBeNull();
-  } else {
-    expect(screen.getByRole('radio', { name: /拷贝导入到 Z/ })).toBeChecked();
+  expect(screen.getByRole('radio', { name: /关联原路径（自动同步）/ })).toBeChecked();
+  expect(screen.queryByLabelText(bodyLabel)).toBeNull();
+  if (sourceMode === 'inline') {
+    await user.click(screen.getByRole('radio', { name: /拷贝导入到 Atline/ }));
     expect(field(bodyLabel)).toHaveValue('先看测试。');
     await user.type(field(bodyLabel), '再看实现。');
   }
@@ -183,6 +190,76 @@ it('saves inline changes without resending untouched fields', async () => {
   expect(await screen.findByText('新简介')).toBeVisible();
 });
 
+it('links an inline skill using only the latest preview and discards the draft body', async () => {
+  const user = userEvent.setup();
+  const oldPath = 'C:\\old\\SKILL.md';
+  const fetch = respondWith([{ ...linked, agentIds: [] }])
+    .mockResolvedValueOnce(Response.json({ ...preview, resolvedPath: oldPath }));
+  render(<Page initial={[skill]} />);
+  await user.click(button('编辑'));
+  await user.type(field(bodyLabel), '！');
+  await user.click(button('改为关联本机路径（自动同步）'));
+  expect(screen.queryByRole('button', { name: '转为 Atline 内独立副本' })).toBeNull();
+  await user.type(field('本机路径'), 'C:\\old');
+  expect(button('保存')).toBeDisabled();
+  await user.click(button('读取预览'));
+  expect(await screen.findByText(oldPath)).toBeVisible();
+  expect(button('保存')).toBeEnabled();
+  await user.clear(field('本机路径'));
+  await user.type(field('本机路径'), 'C:\\review');
+  expect(screen.queryByText(oldPath)).toBeNull();
+  expect(button('保存')).toBeDisabled();
+  await user.click(button('读取预览'));
+  await screen.findByText(preview.resolvedPath);
+  await user.click(button('保存'));
+  expect(fetch).toHaveBeenCalledWith('/api/skills/s1', expect.objectContaining({ method: 'PATCH' }));
+  expect(JSON.parse(String(fetch.mock.calls[2]![1]?.body))).toEqual({
+    sourceMode: 'linked', sourcePath: preview.resolvedPath,
+  });
+  expect(await screen.findByText('关联本机')).toBeVisible();
+});
+
+it('invalidates a previous preview if rereading the same path fails while linking', async () => {
+  const user = userEvent.setup();
+  const fetch = respondWith([skill]);
+  render(<Page initial={[skill]} />);
+  await user.click(button('编辑'));
+  await user.click(button('改为关联本机路径（自动同步）'));
+  await user.type(field('本机路径'), 'C:\\review');
+  await user.click(button('读取预览'));
+  await screen.findByText(preview.resolvedPath);
+  fetch.mockResolvedValueOnce(Response.json({ error: '文件已移除' }, { status: 400 }));
+  await user.click(button('读取预览'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('文件已移除');
+  expect(screen.queryByText(preview.resolvedPath)).toBeNull();
+  expect(button('保存')).toBeDisabled();
+});
+
+it('restores the inline draft when cancelling a switch to a local path', async () => {
+  const user = userEvent.setup();
+  const fetch = respondWith([skill]);
+  render(<Page initial={[skill]} />);
+  await user.click(button('编辑'));
+  await user.type(field(bodyLabel), '！');
+  await user.click(button('改为关联本机路径（自动同步）'));
+  await user.type(field('本机路径'), 'C:\\review');
+  await user.click(button('读取预览'));
+  await screen.findByText(preview.resolvedPath);
+  await user.click(button('取消关联，保持内置'));
+  expect(screen.queryByLabelText('本机路径')).toBeNull();
+  expect(field(bodyLabel)).toHaveValue('检查改动！');
+  await user.click(button('保存'));
+  expect(JSON.parse(String(fetch.mock.calls[1]![1]?.body))).toEqual({ content: '检查改动！' });
+});
+
+it('does not offer to link an inline skill on LAN', async () => {
+  const user = userEvent.setup();
+  render(<Page initial={[skill]} local={false} />);
+  await user.click(button('编辑'));
+  expect(field(bodyLabel)).toHaveValue('检查改动');
+  expect(screen.queryByRole('button', { name: /改为关联本机路径/ })).toBeNull();
+});
+
 it('allows only metadata changes to linked skills on LAN', async () => {
   const user = userEvent.setup();
   const fetch = respondWith([{ ...linked, name: '代码审查新版' }]);
@@ -210,7 +287,7 @@ it('rereads the current path for conversion and preserves the curated name and s
   await user.click(button('重新读取预览'));
   expect(await within(screen.getByRole('dialog')).findByText(preview.resolvedPath)).toBeVisible();
   fetch.mockResolvedValueOnce(Response.json({ ...preview, content: '最新内容' }));
-  await user.click(button('转为 Z 内独立副本'));
+  await user.click(button('转为 Atline 内独立副本'));
   expect(await screen.findByDisplayValue('最新内容')).toBe(field(bodyLabel));
   expect(field('调用标识')).toHaveValue('review');
   expect(field('名称')).toHaveValue('代码审查');
@@ -219,6 +296,80 @@ it('rereads the current path for conversion and preserves the curated name and s
   await user.click(button('保存'));
   expect(JSON.parse(String(fetch.mock.calls[2]![1]?.body))).toEqual({ sourceMode: 'inline', content: '最新内容' });
   expect(await screen.findByText('内置')).toBeVisible();
+});
+
+it('does not overwrite a live equipment update when only the name was edited', async () => {
+  const user = userEvent.setup();
+  const updated = { ...skill, agentIds: ['a2'] };
+  const fetch = respondWith([updated]);
+  const props = { agents, isLoopback: true, onEvent: vi.fn() };
+  const { rerender } = render(<SkillsPage {...props} skills={[skill]} />);
+  await user.click(button('编辑'));
+  await user.type(field('名称'), '新版');
+  rerender(<SkillsPage {...props} skills={[updated]} />);
+  expect(member(/向日葵/)).toBeChecked();
+  await user.click(button('保存'));
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toEqual({ name: '代码审查新版' });
+});
+
+it('creates a skill equipped by all active agents', async () => {
+  const user = userEvent.setup();
+  const fetch = respondWith([{ ...skill, agentIds: ['a1', 'a2'] }]);
+  render(<Page />);
+  await user.click(button('添加技能包'));
+  await user.type(field('名称'), skill.name);
+  await user.type(field(bodyLabel), skill.content);
+  expect(screen.queryByRole('checkbox', { name: /松树|橡树/ })).toBeNull();
+  await user.click(button('全选'));
+  expect(member(/常春藤/)).toBeChecked();
+  expect(member(/向日葵/)).toBeChecked();
+  await user.click(button('保存'));
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body)).agentIds).toEqual(['a1', 'a2']);
+  expect(await screen.findByText('已装备 2 位 Agent')).toBeVisible();
+});
+
+it('keeps equipped archived agents available after deselection and saves an explicit empty selection', async () => {
+  const user = userEvent.setup();
+  const fetch = respondWith([skill]);
+  render(<Page initial={[{ ...skill, agentIds: ['a3', 'a1'] }]} />);
+  await user.click(button('编辑'));
+  expect(member(/常春藤/)).toBeChecked();
+  expect(member(/松树/)).toBeChecked();
+  expect(screen.getByText(/已归档/)).toBeVisible();
+  expect(screen.queryByRole('checkbox', { name: /橡树/ })).toBeNull();
+  await user.click(member(/松树/));
+  expect(member(/松树/)).not.toBeChecked();
+  await user.click(button('全选'));
+  expect(member(/松树/)).toBeChecked();
+  expect(member(/向日葵/)).toBeChecked();
+  await user.click(member(/向日葵/));
+  expect(button('保存')).toBeDisabled();
+  await user.click(button('清空'));
+  expect(member(/松树/)).not.toBeChecked();
+  expect(member(/常春藤/)).not.toBeChecked();
+  await user.click(button('保存'));
+  expect(fetch).toHaveBeenCalledWith('/api/skills/s1', expect.objectContaining({
+    method: 'PATCH', body: JSON.stringify({ agentIds: [] }),
+  }));
+  expect(await screen.findByText('未装备')).toBeVisible();
+});
+
+it('equips agents from the card without editing skill fields and refreshes the count', async () => {
+  const user = userEvent.setup();
+  const fetch = respondWith([{ ...linked, agentIds: ['a1', 'a2'] }]);
+  render(<Page initial={[linked]} local={false} />);
+  await user.click(button('装备'));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.queryByLabelText('名称')).toBeNull();
+  expect(member(/常春藤/)).toBeChecked();
+  await user.click(member(/向日葵/));
+  await user.click(dialog.getByRole('button', { name: /保存/ }));
+  expect(fetch).toHaveBeenCalledWith('/api/skills/s1', expect.objectContaining({
+    method: 'PATCH', body: JSON.stringify({ agentIds: ['a1', 'a2'] }),
+  }));
+  expect(fetch).toHaveBeenLastCalledWith('/api/skills', expect.anything());
+  expect(await screen.findByText('已装备 2 位 Agent')).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('cancels deletion without writing, then deletes only on confirmation', async () => {

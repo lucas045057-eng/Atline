@@ -31,8 +31,8 @@ export async function verifyPin(pin: string, stored: string): Promise<boolean> {
   return equal(key.toString('hex'), stored.slice(33));
 }
 
-export const SESSION_COOKIE = 'z_session';
-export const LEGACY_SESSION_COOKIE = 'backyard_session';
+export const SESSION_COOKIE = 'atline_session';
+export const LEGACY_SESSION_COOKIES = ['z_session', 'backyard_session'] as const;
 export const cookieOptions = {
   httpOnly: true, sameSite: 'lax', path: '/', maxAge: 7 * 24 * 60 * 60,
 } as const;

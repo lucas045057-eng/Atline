@@ -18,7 +18,7 @@ function preview(item: BookmarkItem, human: HumanProfile) {
     const { turn, agent } = item;
     return {
       author: turn.role === 'user' ? human : agent, body: turn.content, attachments: turn.attachments,
-      href: chatHref(agent.id), tag: '私聊', createdAt: turn.createdAt,
+      href: agent ? chatHref(agent.id) : undefined, tag: '私聊', createdAt: turn.createdAt,
     };
   }
   const message = item.targetType === 'post' ? item.post : item.comment;

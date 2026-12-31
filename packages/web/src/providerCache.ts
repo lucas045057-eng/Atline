@@ -67,6 +67,13 @@ function publishNativeSkills(next: Map<string, NativeEntry>) {
   nativeListeners.forEach(listener => listener());
 }
 
+export function evictNativeSkills(agentId: string) {
+  if (!nativeSkills.has(agentId)) return;
+  const next = new Map(nativeSkills);
+  next.delete(agentId);
+  publishNativeSkills(next);
+}
+
 export async function requestNativeSkills(agent: Agent, refresh = false) {
   const key = nativeSkillsCacheKey(agent);
   const cached = nativeSkills.get(agent.id);

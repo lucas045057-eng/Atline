@@ -136,22 +136,50 @@ export class SkillService {
       name: changes.name ?? current.name, slug: changes.slug ?? current.slug,
       description: changes.description ?? current.description, content: changes.content ?? current.content,
       sourceMode, sourcePath,
+      ...(changes.agentIds !== undefined && { agentIds: changes.agentIds }),
     });
   }
 
   private save(id: string, input: CreateSkillInput) {
     const parsed = CreateSkillInputSchema.parse(input);
-    const { name, description, sourceMode } = parsed;
+    const { name, description, sourceMode, agentIds } = parsed;
     const sourcePath = sourceMode === 'linked' ? readSkillFile(parsed.sourcePath!).resolvedPath : null;
-    if (parsed.slug && this.slugTaken(parsed.slug, id)) throw new HttpError(409, '该技能标识已存在');
-    const slug = parsed.slug ?? availableSkillSlug(name, candidate => this.slugTaken(candidate));
-    const now = new Date().toISOString();
-    this.db.prepare(`INSERT INTO skills(id,slug,name,description,source_mode,source_path,content,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, name=excluded.name,
-      description=excluded.description, source_mode=excluded.source_mode, source_path=excluded.source_path,
-      content=excluded.content, updated_at=excluded.updated_at`).run(
-      id, slug, name, description, sourceMode, sourcePath, sourceMode === 'linked' ? '' : parsed.content, now, now);
-    return this.publish().find(skill => skill.id === id)!;
+    const affectedAgentIds = transaction(this.db, () => {
+      if (parsed.slug && this.slugTaken(parsed.slug, id)) throw new HttpError(409, '该技能标识已存在');
+      const slug = parsed.slug ?? availableSkillSlug(name, candidate => this.slugTaken(candidate));
+      if (agentIds !== undefined) {
+        const missing = this.db.prepare('SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM agents)')
+          .get(JSON.stringify(agentIds));
+        if (missing) throw new HttpError(400, '包含不存在的 Agent');
+      }
+
+      const now = new Date().toISOString();
+      this.db.prepare(`INSERT INTO skills(id,slug,name,description,source_mode,source_path,content,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET slug=excluded.slug, name=excluded.name,
+        description=excluded.description, source_mode=excluded.source_mode, source_path=excluded.source_path,
+        content=excluded.content, updated_at=excluded.updated_at`).run(
+        id, slug, name, description, sourceMode, sourcePath, sourceMode === 'linked' ? '' : parsed.content, now, now);
+
+      if (agentIds === undefined) return [];
+      const before = this.db.prepare('SELECT agent_id FROM agent_skills WHERE skill_id=? ORDER BY added_at, rowid')
+        .all(id).map(row => String(row.agent_id));
+      const beforeSet = new Set(before);
+      const nextSet = new Set(agentIds);
+      const removed = before.filter(agentId => !nextSet.has(agentId));
+      const added = agentIds.filter(agentId => !beforeSet.has(agentId));
+      if (removed.length) {
+        this.db.prepare(`DELETE FROM agent_skills WHERE skill_id=?
+          AND agent_id IN (SELECT value FROM json_each(?))`).run(id, JSON.stringify(removed));
+      }
+      if (added.length) {
+        this.db.prepare(`INSERT OR IGNORE INTO agent_skills(agent_id,skill_id,added_at)
+          SELECT value,?,? FROM json_each(?) ORDER BY key`).run(id, now, JSON.stringify(added));
+      }
+      return [...removed, ...added];
+    });
+    const list = this.publish();
+    if (affectedAgentIds.length > 0) this.onAgentsChanged?.(affectedAgentIds);
+    return list.find(skill => skill.id === id)!;
   }
 
   delete(id: string): { ok: true } {
@@ -165,7 +193,7 @@ export class SkillService {
     return { ok: true };
   }
 
-  private publish() {
+  publish() {
     const data = this.list();
     this.sse.broadcast({ type: 'skills.updated', data });
     return data;

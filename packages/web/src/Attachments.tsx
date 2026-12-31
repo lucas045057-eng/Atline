@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Attachment } from '@z/shared';
-import { ChevronLeft, ChevronRight, Download, FileText, ImageOff, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Code2, Download, Eye, FileText, ImageOff, X } from 'lucide-react';
 import { Link } from './navigation';
 import { CopyButton } from './ui';
 import './attachments.css';
 
 export const canPreview = (file: Pick<Attachment, 'isImage' | 'mimeType'>) =>
   file.isImage && /^image\/(?:png|jpeg|gif|webp)$/.test(file.mimeType);
+
+export const canPlayVideo = (file: Pick<Attachment, 'mimeType'>) =>
+  /^video\/(?:mp4|webm)$/.test(file.mimeType);
+
+export const canPreviewHtml = (file: Pick<Attachment, 'mimeType'>) =>
+  file.mimeType === 'text/html';
 
 export function Photo({ file, thumbnail = false }: { file: Attachment; thumbnail?: boolean }) {
   const [failed, setFailed] = useState(false);
@@ -70,11 +76,76 @@ export function Lightbox({ photos, initial, onClose }: {
   );
 }
 
+export function HtmlPreviewModal({ file, onClose }: { file: Attachment; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [html, setHtml] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [ratio, setRatio] = useState<'auto' | 'portrait'>('auto');
+
+  useEffect(() => {
+    const node = dialog.current!;
+    if (node.showModal) node.showModal();
+    else node.open = true;
+    node.querySelector('button')?.focus();
+    const controller = new AbortController();
+    fetch(file.url, { credentials: 'same-origin', signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('加载 HTML 预览失败');
+        return response.text();
+      })
+      .then(text => { if (!controller.signal.aborted) setHtml(text); })
+      .catch(err => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : '加载 HTML 预览失败');
+        }
+      });
+    return () => {
+      controller.abort();
+      node.close?.();
+    };
+  }, [file.url]);
+
+  return (
+    <dialog className="html-preview-dialog" aria-label={'HTML 预览：' + file.originalName} ref={dialog}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      onKeyDown={event => {
+        if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+      }}>
+      <div className="html-preview-bar">
+        <span className="html-preview-title">{file.originalName}</span>
+        <div className="html-preview-ratios" role="group" aria-label="预览比例">
+          <button type="button" aria-pressed={ratio === 'auto'} onClick={() => setRatio('auto')}>自适应</button>
+          <button type="button" aria-pressed={ratio === 'portrait'} onClick={() => setRatio('portrait')}>竖屏 9:16</button>
+        </div>
+        <a href={file.url} download={file.originalName} className="html-preview-icon-btn" aria-label={'下载 ' + file.originalName}>
+          <Download size={18} />
+        </a>
+        <button type="button" className="html-preview-icon-btn" aria-label="关闭预览" onClick={onClose}>
+          <X size={20} />
+        </button>
+      </div>
+      <div className="html-preview-stage" data-ratio={ratio}>
+        {error ? (
+          <p className="html-preview-status" role="alert">{error}</p>
+        ) : html === null ? (
+          <p className="html-preview-status">正在加载预览...</p>
+        ) : (
+          <iframe className="html-preview-frame" title={file.originalName} sandbox="allow-scripts" srcDoc={html} />
+        )}
+      </div>
+    </dialog>
+  );
+}
+
 export function Attachments({ attachments }: { attachments: Attachment[] }) {
   const [preview, setPreview] = useState<number | null>(null);
+  const [htmlPreview, setHtmlPreview] = useState<Attachment | null>(null);
   if (!attachments.length) return null;
   const photos = attachments.filter(canPreview);
-  const files = attachments.filter(file => !canPreview(file));
+  const videos = attachments.filter(canPlayVideo);
+  const htmlFiles = attachments.filter(canPreviewHtml);
+  const files = attachments.filter(file => !canPreview(file) && !canPlayVideo(file) && !canPreviewHtml(file));
   return (
     <div className="moment-attachments">
       {photos.length > 0 && <div className="moment-photos" data-count={photos.length}>
@@ -86,6 +157,34 @@ export function Attachments({ attachments }: { attachments: Attachment[] }) {
         ))}
         {preview !== null && <Lightbox photos={photos} initial={preview} onClose={() => setPreview(null)} />}
       </div>}
+      {videos.map(file => (
+        <figure key={file.id} className="moment-video">
+          <video controls playsInline preload="metadata" src={file.url} aria-label={file.originalName} />
+          <figcaption className="moment-media-bar">
+            <span className="moment-media-meta">
+              <span>{file.originalName}</span>
+              <small>{fileSize(file.sizeBytes)}</small>
+            </span>
+            <a href={file.url} download={file.originalName} aria-label={'下载 ' + file.originalName}><Download size={16} /></a>
+            <CopyButton text={file.localSourcePath || 'data/uploads/' + file.storedRelPath} label="复制路径" />
+          </figcaption>
+        </figure>
+      ))}
+      {htmlFiles.map(file => (
+        <div key={file.id} className="moment-html-card">
+          <div className="moment-html-info">
+            <Code2 size={19} />
+            <span>{file.originalName}<small>HTML 预览 · {fileSize(file.sizeBytes)}</small></span>
+          </div>
+          <div className="moment-html-actions">
+            <button type="button" className="html-preview-btn" onClick={() => setHtmlPreview(file)}>
+              <Eye size={14} />预览
+            </button>
+            <a href={file.url} download={file.originalName} aria-label={'下载 ' + file.originalName}><Download size={16} /></a>
+            <CopyButton text={file.localSourcePath || 'data/uploads/' + file.storedRelPath} label="复制路径" />
+          </div>
+        </div>
+      ))}
       {files.map(file => (
         <div key={file.id} className="moment-file">
           <a href={file.url} download={file.originalName} aria-label={'下载 ' + file.originalName}>
@@ -96,6 +195,7 @@ export function Attachments({ attachments }: { attachments: Attachment[] }) {
           <CopyButton text={file.localSourcePath || 'data/uploads/' + file.storedRelPath} label="复制路径" />
         </div>
       ))}
+      {htmlPreview && <HtmlPreviewModal file={htmlPreview} onClose={() => setHtmlPreview(null)} />}
     </div>
   );
 }

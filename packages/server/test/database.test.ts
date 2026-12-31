@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDatabase, transaction } from '../src/db/database.js';
+import { databasePath, resolveConfiguredDataDir } from '../src/db/path.js';
 import { AgentService } from '../src/services/agentService.js';
 import { SseHub } from '../src/services/sseHub.js';
 import {
@@ -25,6 +26,7 @@ function retainedRows(db: DatabaseSync, tables: string[]) {
     const rows = db.prepare('SELECT rowid, * FROM ' + table + ' ORDER BY rowid').all();
     for (const row of rows) {
       if (table === 'agents' && !('context_usage_json' in row)) Object.assign(row, { context_usage_json: null, prompt_state_json: null });
+      if (table === 'agents' && !('is_pinned' in row)) row.is_pinned = 0;
       if (table === 'agent_runs' && !('usage_json' in row)) row.usage_json = null;
     }
     if (table === 'agents') {
@@ -51,7 +53,7 @@ it.each([1, 2])('upgrades an existing pre-Worktree v%i database without losing a
       .toEqual({ id: 'legacy', handle: '工作助手', worktree_enabled: 0,
         worktree_path: null, worktree_branch: null, worktree_base_ref: null });
     expect(db.prepare('SELECT version FROM schema_migrations ORDER BY version').all())
-      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(version => ({ version })));
+      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(version => ({ version })));
     expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name='queued_runs'").get()).toBeDefined();
     expect(() => db.exec('UPDATE agents SET worktree_enabled=2')).toThrow(/CHECK/);
     db.exec("UPDATE agents SET worktree_enabled=1, worktree_branch='preserved'");
@@ -107,7 +109,7 @@ it('upgrades populated v2 agents without detaching children, losing worktrees or
     expect(snapshot()).toMatchObject(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
-    expect(db.prepare('SELECT max(version) AS version FROM schema_migrations').get()).toEqual({ version: 15 });
+    expect(db.prepare('SELECT max(version) AS version FROM schema_migrations').get()).toEqual({ version: 16 });
     db.exec("UPDATE agents SET display_name='renamed' WHERE id='a'; UPDATE comments SET body='edited'");
     expect(db.prepare('SELECT agent_name, body FROM search_index ORDER BY entity_type').all()).toEqual([
       { agent_name: 'renamed @dev', body: 'edited' }, { agent_name: 'renamed @dev', body: 'status' },
@@ -195,9 +197,9 @@ describe('database migrations', () => {
   afterEach(() => db.close());
   const version = () => db.prepare('SELECT max(version) AS version FROM schema_migrations').get()?.version;
 
-  it('creates a fresh v15 database with foreign keys enabled and valid', () => {
+  it('creates a fresh v16 database with foreign keys enabled and valid', () => {
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
@@ -205,12 +207,27 @@ describe('database migrations', () => {
       .toEqual([]);
   });
 
+  it('upgrades v15 agents to unpinned and preserves valid pins when v16 runs again', () => {
+    runMigrations(db, 15);
+    addAgent(db, 'old', 'old');
+    runMigrations(db);
+    expect(version()).toBe(16);
+    addAgent(db, 'new', 'new');
+    const pins = () => db.prepare('SELECT id, is_pinned FROM agents ORDER BY rowid').all();
+    expect(pins()).toEqual([{ id: 'old', is_pinned: 0 }, { id: 'new', is_pinned: 0 }]);
+    expect(() => db.exec('UPDATE agents SET is_pinned=2')).toThrow(/CHECK/);
+    db.exec("UPDATE agents SET is_pinned=1 WHERE id='old'");
+    runMigrations(db);
+    expect(pins()).toEqual([{ id: 'old', is_pinned: 1 }, { id: 'new', is_pinned: 0 }]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
   it('adds v15 context state to a populated v14 database without rewriting existing rows', () => {
     populateV6(db);
     runMigrations(db, 14);
     const before = retainedRows(db, retainedTables);
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(retainedRows(db, retainedTables)).toEqual(before);
     expect(db.prepare("PRAGMA index_info('background_updates_pending')").all().map(row => row.name))
       .toEqual(['agent_id', 'synced_at', 'created_at']);
@@ -249,7 +266,7 @@ describe('database migrations', () => {
     expect(() => insert('full_access')).toThrow(/CHECK/);
 
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(snapshot()).toEqual(before);
     expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -319,7 +336,7 @@ describe('database migrations', () => {
     });
     const before = snapshot();
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(snapshot()).toEqual(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(new AgentService(db, new SseHub()).get('b').autonomous.enabled).toBe(false);
@@ -366,7 +383,7 @@ describe('database migrations', () => {
     db.exec("INSERT INTO todos(id,text) VALUES ('t','备份')");
     expect(version()).toBe(11);
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(db.prepare('SELECT * FROM todos').all()).toEqual([{ id: 't', text: '备份', done: 0 }]);
     expect(db.prepare('SELECT * FROM skills').all()).toEqual([]);
     const bindings = () => db.prepare('SELECT * FROM agent_skills').all();
@@ -458,7 +475,7 @@ describe('database migrations', () => {
     populateV6(db);
     db.exec('DROP TABLE inbox_events');
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
@@ -472,7 +489,7 @@ describe('database migrations', () => {
     const originalIndexes = indexes();
     const originalTriggers = triggers();
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(rows()).toEqual(before);
     expect(indexes()).toEqual(originalIndexes);
     expect(triggers()).toEqual(originalTriggers);
@@ -535,7 +552,7 @@ describe('database migrations', () => {
       workspace_path,session_ref,created_at,updated_at) VALUES (?1,?1,'Pi','π','work','pi_rpc',?2,'file','t','t')`);
     expect(() => insert.run({ 1: 'pi', 2: '/repo' })).toThrow(/CHECK/);
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(rows()).toEqual(before);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(db.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
@@ -571,7 +588,7 @@ describe('database migrations', () => {
     const snapshot = () => retainedRows(db, tables);
     const before = snapshot();
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(snapshot()).toMatchObject(before);
     expect(db.prepare('SELECT is_hidden FROM comments').get()).toEqual({ is_hidden: 0 });
     const tags = () => db.prepare('SELECT tag, source_type FROM post_tags ORDER BY tag').all();
@@ -600,7 +617,7 @@ describe('database migrations', () => {
     expect(() => db.exec("UPDATE attachments SET owner_type='turn'")).toThrow(/CHECK/);
     expect(() => db.exec('UPDATE approval_requests SET post_id=NULL')).toThrow(/NOT NULL/);
     runMigrations(db);
-    expect(version()).toBe(15);
+    expect(version()).toBe(16);
     expect(rows()).toMatchObject(before.rows);
     expect(keys()).toEqual(before.keys);
     expect(indexes()).toEqual(expect.arrayContaining(before.indexes));
@@ -635,7 +652,7 @@ describe('database migrations', () => {
   });
 });
 
-it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE'], [14, 'WAL']] as const)(
+it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE'], [14, 'WAL'], [15, 'WAL']] as const)(
   'verifies a v%i %s snapshot without changing source files or sidecars', (from, mode) => {
     const dir = mkdtempSync(join(tmpdir(), 'z-test-snapshot-'));
     const path = join(dir, 'fixture.sqlite');
@@ -651,7 +668,7 @@ it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE'], [14, 'WAL']] as
         { encoding: 'utf8' });
       expect(isDeepStrictEqual(files(), before)).toBe(true);
       const result = JSON.parse(output);
-      expect(result).toMatchObject({ from, to: 15, integrity: 'ok', foreignKeyViolations: 0, rerun: 'unchanged',
+      expect(result).toMatchObject({ from, to: 16, integrity: 'ok', foreignKeyViolations: 0, rerun: 'unchanged',
         before: { codex_cli: 1, agents: 2, agent_runs: 2 }, after: { codex_cli: 1, agents: 2, agent_runs: 2 } });
       expect(result.sourceSha256.before).toEqual(result.sourceSha256.after);
     } finally {
@@ -661,9 +678,33 @@ it.each([[6, 'WAL'], [6, 'DELETE'], [13, 'WAL'], [13, 'DELETE'], [14, 'WAL']] as
   },
 );
 
+it.each([
+  { existing: [], expected: 'atline.sqlite' },
+  { existing: ['z.sqlite'], expected: 'z.sqlite' },
+  { existing: ['backyard.sqlite'], expected: 'backyard.sqlite' },
+  { existing: ['backyard.sqlite', 'z.sqlite'], expected: 'z.sqlite' },
+  { existing: ['backyard.sqlite', 'z.sqlite', 'atline.sqlite'], expected: 'atline.sqlite' },
+])('selects $expected when the data directory contains $existing', ({ existing, expected }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'atline-test-path-'));
+  try {
+    for (const file of existing) writeFileSync(join(dir, file), '');
+    expect(databasePath(dir)).toBe(join(dir, expected));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('prefers the Atline data directory and falls back to both older environment variables', () => {
+  const legacy = { Z_DATA_DIR: 'z', BACKYARD_DATA_DIR: 'backyard' };
+  expect(resolveConfiguredDataDir({ ...legacy, ATLINE_DATA_DIR: 'atline' })).toBe('atline');
+  expect(resolveConfiguredDataDir(legacy)).toBe('z');
+  expect(resolveConfiguredDataDir({ ATLINE_DATA_DIR: '', Z_DATA_DIR: '', BACKYARD_DATA_DIR: 'backyard' })).toBe('backyard');
+  expect(resolveConfiguredDataDir({})).toBeUndefined();
+});
+
 it('reopens a WAL database with existing data and applies each migration only once', () => {
   const dir = mkdtempSync(join(tmpdir(), 'z-test-database-'));
-  const path = join(dir, 'data', 'z.sqlite');
+  const path = join(dir, 'data', 'atline.sqlite');
   let db: DatabaseSync | undefined;
   try {
     db = openDatabase(path);

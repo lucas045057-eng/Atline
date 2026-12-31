@@ -1,16 +1,16 @@
 {
-  "name": "z",
+  "name": "atline",
   "description": "Local-first personal AI agent workbench with an X-style feed, direct chats, approvals, skills, and LAN mobile pairing.",
   "private": true,
   "version": "0.1.0",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lucas045057-eng/Z.git"
+    "url": "https://github.com/lucas045057-eng/Atline.git"
   },
-  "homepage": "https://github.com/lucas045057-eng/Z#readme",
+  "homepage": "https://github.com/lucas045057-eng/Atline#readme",
   "bugs": {
-    "url": "https://github.com/lucas045057-eng/Z/issues"
+    "url": "https://github.com/lucas045057-eng/Atline/issues"
   },
   "type": "module",
   "packageManager": "pnpm@11.17.0",

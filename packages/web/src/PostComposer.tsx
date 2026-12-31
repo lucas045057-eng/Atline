@@ -47,7 +47,7 @@ export function PostComposer({
   });
   function recipient() {
     if (uploading) return '附件上传中…';
-    const hint = picker.invoked ? (picker.nativeInvoked ? ' · Z 技能 ' : ' · 技能 ') + picker.invoked : '';
+    const hint = picker.invoked ? (picker.nativeInvoked ? ' · Atline 技能 ' : ' · 技能 ') + picker.invoked : '';
     if (!targets.size) return postId ? '仅评论' + hint : <><LockKeyhole size={13} />仅私密备忘{hint}</>;
     const recipients = '将通知 @' + targetAgents.map(agent => agent.handle).join('、@');
     if (implicit && picker.invoked && !picker.nativeInvoked) return <>{recipients} · <span>将调用 {picker.invoked}</span></>;
