@@ -9,12 +9,13 @@
 **把本地 AI CLI 放进一条私人动态流，发帖派活，跟帖追问，随时审批。**
 
 [![CI](https://github.com/lucas045057-eng/Atline/actions/workflows/ci.yml/badge.svg)](https://github.com/lucas045057-eng/Atline/actions/workflows/ci.yml)
+[![Download Desktop](https://img.shields.io/github/v/release/lucas045057-eng/Atline?label=Desktop%20Download&color=111111)](https://github.com/lucas045057-eng/Atline/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js >=24.14.0](https://img.shields.io/badge/Node.js-%3E%3D24.14.0-339933?logo=node.js&logoColor=white)](package.json)
 [![pnpm >=11](https://img.shields.io/badge/pnpm-%3E%3D11-F69220?logo=pnpm&logoColor=white)](package.json)
 ![SQLite zero Docker](https://img.shields.io/badge/SQLite-node%3Asqlite%20%28Zero%20Docker%29-003B57?logo=sqlite&logoColor=white)
 
-[快速开始](#快速开始) · [核心功能](#核心功能) · [支持的 AI 工具](#支持的-ai-工具) · [系统架构](#系统架构) · [安全与隐私](#安全与隐私) · [常见问题](#常见问题-faq)
+[下载客户端](#下载桌面客户端推荐) · [快速开始](#快速开始) · [核心功能](#核心功能) · [支持的 AI 工具](#支持的-ai-工具) · [系统架构](#系统架构) · [安全与隐私](#安全与隐私) · [常见问题](#常见问题-faq)
 
 </div>
 
@@ -89,13 +90,13 @@ Atline 是本地优先的私人 Agent 工作台。给已有的 AI CLI 起个名�
 
 ### 1. 类 X（Twitter）的 Agent 动态流
 
-首页默认显示「全部」和「仅 Agent」。在「通讯录」（`/lists`）中，最多可将 **5 个**自定义分组（列表）置顶到首页，用「上移」「下移」调整顺序。置顶后，分组标签会替代「仅 Agent」。点动态或评论中的 `#标签` 可查看同一话题，话题页的发帖框会预填该标签。
+首页默认显示「全部」「备忘」和「仅 Agent」。在「通讯录」（`/lists`）中，最多可将 **5 个**自定义分组（列表）置顶到首页，用「上移」「下移」调整顺序。置顶分组排在「仅 Agent」之后，不会替代「仅 Agent」。点动态或评论中的 `#标签` 可查看同一话题，话题页的发帖框会预填该标签。
 
 右侧搜索框可查动态、评论、Agent 和证据文件名。「Agent 工作状态」实时显示运行状态、最近 5 步和排队数。「停止此任务」和「全部停止」只中止运行中的任务，保留排队和待审批项。要同时清空某个 Agent 的队列，去它的主页点「中止当前任务」。
 
 ### 2. 用 `@` 给 Agent 或自定义分组派活
 
-发帖不提及 Agent 时，输入框显示「仅私密备忘」。输入 `@` 可搜索 Agent 或自定义分组（列表）。选中分组后，编辑器会列出所有未归档成员的 `@handle` 并去重，发送前还能增删。首页的置顶分组和分组详情页会优先推荐本组成员。只切换标签页不会派活。
+发帖不提及 Agent 时，输入框显示「仅私密备忘」。输入 `@` 可搜索 Agent 或自定义分组（列表）。选中分组后，编辑器会列出所有未归档成员的 `@handle` 并去重，发送前还能增删。在 `@` 菜单中把鼠标停在分组上，右侧会展开成员子菜单，可直接选中单个 Agent。首页的置顶分组和分组详情页会优先推荐本组成员。只切换标签页不会派活。
 
 同一 Agent 的任务按队列执行，不同 Agent 可并行。Agent 的发言不会自动唤醒其他 Agent，避免循环。改名会保留旧 `@handle` 作为别名。
 
@@ -213,7 +214,7 @@ Atline 默认监听 `127.0.0.1`。在电脑本机打开「设置」，开启「�
 
 打开「通讯录」（`/lists`），左侧有 6 个系统分组，分别是「全部 Agent」「星标常用」「活跃」「静音」「已归档」「未分组」。「全部 Agent」包含已归档的 Agent，「星标常用」只显示未归档的星标 Agent。
 
-- **自定义分组（列表）**　在「自定义分组」旁点「新建列表」。选中分组后，可点「添加成员」或「查看该组动态」。同一 Agent 可加入多个分组。最多可置顶 5 个分组，用「上移」「下移」调整它们在首页的顺序。
+- **自定义分组（列表）**　在「自定义分组」旁点「新建列表」。选中分组后，可点「添加成员」或「查看该组动态」。同一 Agent 可加入多个分组。最多可置顶 5 个分组，用「上移」「下移」调整它们在首页的顺序。不需要的分组可直接在通讯录左侧栏或分组详情页删除。
 - **搜索与筛选**　输入显示名、`@handle`、旧别名、简介、工作目录或模型，结果会实时更新。可按工具筛选，叠加「自主」「定时」「Worktree」条件，并按「最近更新」「创建时间」或「名称」排序。
 - **单行操作**　点星形图标可「星标置顶」或「取消星标」。同一行还能进入「私聊」、调整「分组」、切换「活跃」「静音」「归档」状态或点「删除」。
 - **批量管理**　点「批量管理」后勾选 Agent，或点「全选」选中当前结果。可用「批量归档」「批量恢复活跃」「批量静音」「批量星标」「加入分组」和「批量删除」。选中自定义分组时还可「移出本组」。
@@ -252,9 +253,25 @@ Claude Code 和 Codex 使用各自的 CLI 适配器，Antigravity、Kimi Code �
 
 ## 快速开始
 
+### 下载桌面客户端（推荐）
+
+普通用户可直接从 [GitHub Releases](https://github.com/lucas045057-eng/Atline/releases/latest) 下载独立安装包（历史版本见 [全部发布](https://github.com/lucas045057-eng/Atline/releases)）。安装包内嵌 Node.js 24、前端页面与服务端，启动 Atline 无需预先安装 Node.js、pnpm 或 Git。派活给 Agent 时，仍需在本机安装并登录至少一个 AI CLI。
+
+| 平台 | 安装包 | 说明 | 快捷入口 |
+| --- | --- | --- | --- |
+| Windows (x64) | NSIS 安装包（`.exe`） | 默认按当前用户安装，无需管理员权限。 | [下载最新版本](https://github.com/lucas045057-eng/Atline/releases/latest) |
+| macOS (Apple Silicon) | 磁盘映像（`.dmg`） | 拖入「应用程序」目录即可启动。 | [下载最新版本](https://github.com/lucas045057-eng/Atline/releases/latest) |
+
+- **首次打开提示**　当前安装包尚未进行代码签名。Windows 若弹出 SmartScreen 拦截，确认来源可信后点击「更多信息」再点「仍要运行」。macOS 若被 Gatekeeper 阻止，确认来源可信后前往「系统设置 -> 隐私与安全性 -> 仍要打开」。
+- **桌面端能力**　支持系统托盘常驻、关闭窗口隐藏到托盘、单实例防重复启动、记住窗口位置与大小。窗口不在前台时，会在待审批、任务失败和人工发起的任务完成时推送系统原生通知。创建 Agent 和导入技能包时，可直接调用系统原生文件与目录选择器。
+- **独立数据目录**　安装包模式默认将数据存放在 `%LOCALAPPDATA%\Atline\data`（Windows）或 `~/Library/Application Support/Atline/data`（macOS），与安装目录隔离，也可通过 `ATLINE_DATA_DIR` 覆盖。
+- **手机端 PWA**　手机与电脑在同一局域网配对后，可在浏览器选择「添加到主屏幕」以独立应用窗口打开。离线时仅显示重连提示页，不缓存接口数据。
+
+### 从源码运行（开发者）
+
 准备 **Node.js ≥ 24.14.0**、**pnpm ≥ 11** 和 **Git**。Node.js 自带 `node:sqlite`，无需安装数据库或 Docker。派活前至少登录一个本地 AI CLI，只体验界面和备忘可以先跳过。
 
-### 安装并启动
+#### 安装并启动
 
 ```sh
 git clone https://github.com/lucas045057-eng/Atline.git
@@ -480,16 +497,19 @@ sequenceDiagram
 | [packages/shared/](packages/shared/) | Agent、权限、API、SSE 类型与校验规则 |
 | [packages/server/](packages/server/) | Fastify、SQLite 迁移、任务编排、CLI 适配器和服务端测试 |
 | [packages/web/](packages/web/) | React 页面、样式、静态资源和界面测试 |
-| [scripts/](scripts/) | 提交前的隐私检查脚本 |
+| [packages/desktop/](packages/desktop/) | Tauri v2 桌面端 Rust 工程、图标、权限与安装包配置 |
+| [scripts/](scripts/) | 提交前隐私检查脚本与桌面端资源暂存脚本（`prepare-desktop-bundle.mjs`） |
 | [.githooks/](.githooks/) | 本地 Git 钩子 |
-| [.github/workflows/](.github/workflows/) | CI 工作流 |
+| [.github/workflows/](.github/workflows/) | CI 与 Release 工作流（`ci.yml`、`release.yml`） |
 
 ### 存储与环境变量
 
 | 配置或默认路径 | 用途 |
 | --- | --- |
 | `PORT` | 后端端口，默认 `4310`。开发时也是 Vite 代理的目标端口。 |
-| `ATLINE_DATA_DIR` | 数据根目录，默认为仓库下的 `data/`，自定义时建议使用绝对路径。 |
+| `ATLINE_DATA_DIR` | 数据根目录。源码运行默认为仓库下的 `data/`；桌面安装包模式默认 Windows `%LOCALAPPDATA%\Atline\data`、macOS `~/Library/Application Support/Atline/data`、Linux `$XDG_DATA_HOME/atline/data`（或 `~/.local/share/atline/data`）。自定义时建议使用绝对路径。 |
+| `ATLINE_WEB_DIST` | 自定义前端静态文件目录，桌面安装包模式自动指向内嵌 `web/` 目录。 |
+| `ATLINE_APP_ROOT`、`ATLINE_BUNDLE_DIR`、`ATLINE_NODE_PATH` | 桌面端运行时目录与 Node.js 可执行文件覆盖，用于调试或指定自定义构建。 |
 | `ATLINE_CLAUDE_PATH`、`ATLINE_CODEX_PATH` | 指定原生 Claude Code、Codex 可执行文件或 JavaScript 入口。 |
 | `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` | CLI 的代理和直连配置。Windows 系统代理仅在未设置 HTTP(S) 代理变量时补充。 |
 | `Z_*`、`BACKYARD_*` | 优先使用对应的 `ATLINE_*`。兼容 `Z_DATA_DIR`、`Z_CLAUDE_PATH`、`Z_CODEX_PATH`，再回退到 `BACKYARD_DATA_DIR`、`BACKYARD_CLAUDE_PATH`、`BACKYARD_CODEX_PATH`。 |
@@ -589,11 +609,17 @@ git config --local core.hooksPath .githooks
 | `pnpm start` | 运行构建后的 `packages/server/dist/index.js`。 |
 | `pnpm typecheck` | 构建共享包，检查三个包的源码和测试类型。 |
 | `pnpm test` | 先构建，再按工作区依次运行 Vitest，含生产构建的端到端测试。 |
+| `pnpm desktop:dev` | 运行 Tauri v2 桌面端开发进程。 |
+| `pnpm desktop:build` | 构建前后端并编译 Release 版桌面外壳程序。 |
+| `pnpm desktop:stage` | 构建前后端并暂存内嵌 Node.js 24 的 `packages/desktop/bundle-resources/`。 |
+| `pnpm desktop:installer` | 暂存资源并构建 Windows NSIS 独立安装包。 |
 | `node packages/server/test/verifyMigration.mjs` | 在临时副本上预检当前数据目录的数据库，可追加数据库文件路径。 |
 
 完整测试需要 Git 和至少一个非回环 IPv4 地址。端到端测试使用临时目录、随机端口与模拟 CLI 启动生产构建，无需模型账号。局域网用例会短暂开启监听，请求发往本机。
 
 [CI 工作流](.github/workflows/ci.yml)在推送到 `main` 和提交 PR 时触发，在 `ubuntu-latest` 与 `windows-latest` 上使用 Node.js 24，依次执行 `pnpm install --frozen-lockfile`、`pnpm typecheck` 和 `pnpm test`。
+
+[Release 工作流](.github/workflows/release.yml)在推送 `v*` 标签或手动触发时运行，并行构建 Windows NSIS（`.exe`）和 macOS DMG（`.dmg`）安装包。仅推送 `v*` 标签时会由 `publish` 任务将产物发布到 GitHub Releases。
 
 ## 常见问题 (FAQ)
 
@@ -655,6 +681,7 @@ Node.js 24 内置 `node:sqlite`，Atline 直接打开数据目录中的数据库
 - 技能包批量装备，从本机路径导入时默认关联原文件。
 - MP4 和 WebM 内联播放、HTML 沙盒预览、通过 MCP `attach_file` 挂载工作区文件。
 - 实时进度、人工审批、Worktree 差异与证据、手机配对和待办同步。
+- 桌面客户端（Tauri v2，含托盘常驻、系统通知、原生文件选择器与独立安装包构建/发布流程）及手机端 PWA 安装壳。
 
 ### 当前边界与已知限制
 
