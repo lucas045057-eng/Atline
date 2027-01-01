@@ -6,7 +6,7 @@ import { CreateAgentModal } from './CreateAgentModal';
 import { EmptyState } from './EmptyState';
 import { AgentLinks, Header, SearchBox, selectSidebarAgents, useDesktop } from './Header';
 import { MyProfile } from './MyProfile';
-import { chatRoute, feedHref, Link, navigate, replaceRoute, returnToFeed, tagRoute, useProfileTab, useRoute } from './navigation';
+import { chatRoute, feedHref, Link, navigate, replaceRoute, returnToFeed, tagRoute, useProfileTab, useRoute, type HomeTab } from './navigation';
 import { PostComposer } from './PostComposer';
 import type { View } from './realtime';
 import { SettingsModal } from './SettingsModal';
@@ -58,11 +58,14 @@ function Timeline({ garden, view, create }: { garden: ReturnType<typeof useGarde
   </div>;
 }
 
-function HomeTabs({ view, pinned }: { view: View; pinned: AgentList[] }) {
-  const tabs = [{ label: '全部', href: '/' }, ...(pinned.length
-    ? pinned.map(list => ({ label: list.name, href: '/?list=' + encodeURIComponent(list.id) }))
-    : [{ label: '仅 Agent', href: feedHref('agents') }])];
-  const current = view.listId ? '/?list=' + encodeURIComponent(view.listId) : feedHref(view.tab);
+function HomeTabs({ tab, listId, pinned }: { tab: HomeTab; listId?: string; pinned: AgentList[] }) {
+  const tabs = [
+    { label: '全部', href: '/' },
+    { label: '备忘', href: feedHref('memo') },
+    { label: '仅 Agent', href: feedHref('agents') },
+    ...pinned.map(list => ({ label: list.name, href: '/?list=' + encodeURIComponent(list.id) })),
+  ];
+  const current = listId ? '/?list=' + encodeURIComponent(listId) : feedHref(tab);
   const selected = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const button = selected.current;
@@ -84,7 +87,9 @@ function AppShell({ auth }: { auth: AuthStatus }) {
   const desktop = useDesktop();
   const [modal, setModal] = useState<'create' | 'settings' | 'todos'>();
   const view = useMemo<View>(() => {
-    if (path === '/') return { tab, listId };
+    if (path === '/') {
+      return tab === 'memo' ? { tab: 'all', authorType: 'human', category: 'memo' } : { tab, listId };
+    }
     const chat = chatRoute(path);
     if (chat) return { tab: 'all', chat };
     if (path === '/me') return { tab: 'all', authorType: 'human', category: memo ? 'memo' : undefined };
@@ -113,8 +118,8 @@ function AppShell({ auth }: { auth: AuthStatus }) {
   const selected = pinned.find(list => list.id === listId);
   useEffect(() => {
     if (path !== '/' || state?.view !== view) return;
-    if ((listId && !selected) || (tab === 'agents' && pinned.length)) replaceRoute('/');
-  }, [path, tab, listId, selected, pinned.length, state?.view, view]);
+    if (listId && !selected) replaceRoute('/');
+  }, [path, listId, selected, state?.view, view]);
   const create = () => setModal('create');
   const workPanel = { work: state?.work, offline, onEvent };
   const todos = <TodoPanel items={state?.todos} loading={!state && !error} onEvent={onEvent} retry={refresh} />;
@@ -131,7 +136,7 @@ function AppShell({ auth }: { auth: AuthStatus }) {
   let content: ReactNode;
   if (path === '/') {
     content = <>
-      <HomeTabs view={view} pinned={pinned} />
+      <HomeTabs tab={tab} listId={listId} pinned={pinned} />
       {!desktop && <AgentWorkPanel compact agents={visible} {...workPanel} />}
       {!desktop && visible.length > 0 && <AgentLinks agents={selectSidebarAgents(agents)} />}
       <div className="feed-sheet home-sheet">
@@ -140,7 +145,9 @@ function AppShell({ auth }: { auth: AuthStatus }) {
           <PostComposer agents={agents} lists={state.lists} skills={state.skills}
             priorityListId={selected?.id} priorityAgentIds={selected?.agentIds} onEvent={event => {
               onEvent(event);
-              if (tab === 'agents' && location.pathname + location.search === feedHref(tab)) navigate('/');
+              const shouldLeaveTab = tab === 'agents'
+                || (tab === 'memo' && event.type === 'post.created' && event.data.category !== 'memo');
+              if (shouldLeaveTab && location.pathname + location.search === feedHref(tab)) navigate('/');
             }} />
         </div>}
         {timeline}

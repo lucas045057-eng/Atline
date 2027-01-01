@@ -20,6 +20,7 @@ interface Props {
   pending: boolean;
   onCreate: () => void;
   onNewList: () => void;
+  onDeleteList: (id: string) => void;
   onGroupChange: () => void;
   listActions: (list: AgentList) => ReactNode;
   onEvent: (event: SseEvent) => void;
@@ -137,7 +138,9 @@ function BatchBar({ selected, all, lists, group, disabled, write, onToggle, onDe
   </fieldset>;
 }
 
-export function AgentDirectory({ agents, lists, pending, onCreate, onNewList, onGroupChange, listActions, onEvent }: Props) {
+export function AgentDirectory({
+  agents, lists, pending, onCreate, onNewList, onDeleteList, onGroupChange, listActions, onEvent,
+}: Props) {
   const [groupId, setGroupId] = useState('all');
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState<ProviderId>();
@@ -230,11 +233,22 @@ export function AgentDirectory({ agents, lists, pending, onCreate, onNewList, on
         <button disabled={disabled} onClick={onNewList}><Plus size={14} />新建列表</button>
       </div>
       {!lists.length && <p className="muted">还没有列表</p>}
-      {lists.map(list => <button key={list.id} className="directory-group" aria-pressed={group === list}
-        onClick={() => chooseGroup('list:' + list.id)}>
-        {list.isPinned ? <Pin size={15} /> : <Folder size={16} />}
-        <span className="truncate">{list.name}</span><small aria-hidden="true">{list.agentIds.length}</small>
-      </button>)}
+      {lists.map(list => <div key={list.id} className="directory-custom-item">
+        <button className="directory-group" aria-pressed={group === list} onClick={() => chooseGroup('list:' + list.id)}>
+          {list.isPinned ? <Pin size={15} /> : <Folder size={16} />}
+          <span className="truncate">{list.name}</span><small aria-hidden="true">{list.agentIds.length}</small>
+        </button>
+        <button type="button" className="directory-group-delete"
+          aria-label={'删除分组 ' + list.name} title={'删除分组 ' + list.name}
+          disabled={disabled}
+          onClick={() => {
+            setGroupId('list:' + list.id);
+            setSelection([]);
+            onDeleteList(list.id);
+          }}>
+          <Trash2 size={14} />
+        </button>
+      </div>)}
     </nav>
     <div className="directory-main">
       <header className="directory-toolbar">

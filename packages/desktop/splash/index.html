@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Atline</title>
+    <style>
+      body {
+        display: grid;
+        place-items: center;
+        margin: 0;
+        min-height: 100vh;
+        background: #fff;
+        color: #455268;
+        font: 15px/1.6 system-ui, sans-serif;
+        text-align: center;
+      }
+      main { width: min(36rem, 85vw); }
+      svg { display: block; width: 72px; margin: 0 auto 24px; }
+      p { margin: 0; }
+      #loading::before {
+        content: "";
+        display: inline-block;
+        vertical-align: -2px;
+        width: 12px;
+        height: 12px;
+        margin-right: 10px;
+        border: 2px solid #dbeafe;
+        border-top-color: #0075ff;
+        border-radius: 50%;
+        animation: spin .8s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(1turn); } }
+      @media (prefers-reduced-motion: reduce) { #loading::before { animation: none; } }
+      #error { color: #b42318; white-space: pre-wrap; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <title>Atline</title>
+        <defs>
+          <linearGradient id="atline-monogram-blue" gradientUnits="userSpaceOnUse"
+                          x1="18" y1="12" x2="45" y2="55">
+            <stop offset="0" stop-color="#0fa9ff"/>
+            <stop offset="0.5" stop-color="#0075ff"/>
+            <stop offset="1" stop-color="#1c3efe"/>
+          </linearGradient>
+        </defs>
+        <path fill="url(#atline-monogram-blue)"
+              d="M17.84 29 Q13.83 29 15.52 25.37 L21.89 11.69
+                 A11.15 11.15 0 0 1 42.11 11.69 L59.42 48.86
+                 A6.25 6.25 0 0 1 48.08 54.14 L32.77 21.25
+                 Q32 19.6 31.23 21.25 L28.9 26.26 Q27.62 29 24.58 29 Z"/>
+        <g id="atline-thread-node" fill="#101420">
+          <path d="M4.58 48.86 L9.29 38.75 Q10.81 35.5 14.4 35.5 H29.5 V46.5 H20.59
+                   Q19.47 46.5 19 47.51 L15.92 54.14 A6.25 6.25 0 0 1 4.58 48.86 Z"/>
+          <circle cx="29.25" cy="41" r="7.75"/>
+        </g>
+      </svg>
+      <p id="loading" role="status">正在启动 Atline 本地服务…</p>
+      <p id="error" role="alert" hidden></p>
+    </main>
+    <script>
+      window.__setSplashError = msg => {
+        document.getElementById('loading').hidden = true;
+        const error = document.getElementById('error');
+        error.textContent = msg;
+        error.hidden = false;
+      };
+    </script>
+  </body>
+</html>

@@ -3,7 +3,7 @@ import {
   extractMentions, extractNativeSkillCommand, extractSkillInvocations, indexAgentHandles,
   type Agent, type AgentList, type Attachment, type NativeSkill, type Skill,
 } from '@z/shared';
-import { AtSign, FileText, Paperclip, RefreshCw, Sparkles, Terminal, Users, X } from 'lucide-react';
+import { AtSign, ChevronRight, FileText, Paperclip, RefreshCw, Sparkles, Terminal, Users, X } from 'lucide-react';
 import { agentNameMatcher } from './agentNames';
 import { api, errorText } from './api';
 import { canPreview } from './Attachments';
@@ -165,6 +165,10 @@ export function SkillSuggestions({ listId, skills, nativeSkills, selected, onSel
   </div>;
 }
 
+function scrollToSuggestion(element: HTMLElement | null) {
+  element?.scrollIntoView?.({ block: 'nearest' });
+}
+
 export function useComposerPicker({
   body, setBody, disabled, skills, agents, lists, priorityAgentIds, priorityListId,
   nativeSkills, onRefreshNativeSkills, loading, targetCount = 1,
@@ -177,6 +181,8 @@ export function useComposerPicker({
   const listId = useId();
   const [cursor, setCursor] = useState(-1);
   const [selected, setSelected] = useState<string>();
+  const [openListId, setOpenListId] = useState<string>();
+  const [submenuIndex, setSubmenuIndex] = useState<number | null>(null);
   const caretAfterEdit = useRef<number | null>(null);
   const editing = cursor >= 0 && !disabled;
   const mention = editing && agents ? mentionAt(body, cursor) : undefined;
@@ -184,6 +190,7 @@ export function useComposerPicker({
     ? skillAt(body, cursor, nativeSkills.some(s => s.targets.some(t => t.syntax === 'dollar'))) : undefined;
   const activeAgents = mention && agents ? agents.filter(a => a.lifecycleStatus !== 'archived') : [];
   const listChoices = mention && lists?.length ? matchingLists(lists, activeAgents, mention.query, priorityListId) : [];
+  const openList = mention && openListId ? listChoices.find(choice => choice.list.id === openListId) : undefined;
   const people = mention ? activeAgents.filter(agentNameMatcher(mention.query)) : [];
   if (priorityAgentIds?.length && people.length > 1) {
     const members = new Set(priorityAgentIds);
@@ -214,7 +221,7 @@ export function useComposerPicker({
     && (token ?? skillAt(body, cursor))?.native;
 
   useLayoutEffect(() => {
-    if (count) document.getElementById(listId + active)?.scrollIntoView?.({ block: 'nearest' });
+    if (count) scrollToSuggestion(document.getElementById(listId + active));
   }, [active, count, listId]);
 
   useLayoutEffect(() => {
@@ -226,12 +233,23 @@ export function useComposerPicker({
     }
   }, [body, cursor, input]);
 
+  function closeSubmenu() {
+    setOpenListId(undefined);
+    setSubmenuIndex(null);
+  }
+
+  function dismiss() {
+    setCursor(-1);
+    closeSubmenu();
+  }
+
   function insert(start: number, end: number, value: string) {
     const caret = start + value.length;
     caretAfterEdit.current = caret;
     setBody(body.slice(0, start) + value + body.slice(end));
     setCursor(caret);
     setSelected(undefined);
+    closeSubmenu();
   }
 
   function trigger(symbol: '@' | '/') {
@@ -259,13 +277,23 @@ export function useComposerPicker({
 
   function handleKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return true;
-    if (event.key === 'Escape' && (count || emptyNative || (loading && skillAt(body, cursor, true)))) setCursor(-1);
-    else if (!count) return false;
-    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const next = (active + (event.key === 'ArrowDown' ? 1 : -1) + count) % count;
-      setSelected(choiceKey(choices[next]!));
+    const choice = choices[active];
+    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (event.key === 'Escape' && (count || emptyNative || (loading && skillAt(body, cursor, true)))) dismiss();
+    else if (!choice) return false;
+    else if (openList && submenuIndex !== null) {
+      const { members } = openList;
+      if (step) setSubmenuIndex((submenuIndex + step + members.length) % members.length);
+      else if (event.key === 'Enter') selectAgent(members[submenuIndex] ?? members[0]!);
+      else if (event.key === 'ArrowLeft') closeSubmenu();
+      else return false;
+    } else if (event.key === 'ArrowRight' && 'list' in choice) {
+      setOpenListId(choice.list.id);
+      setSubmenuIndex(0);
+    } else if (step) {
+      closeSubmenu();
+      setSelected(choiceKey(choices[(active + step + count) % count]!));
     } else if (event.key === 'Enter') {
-      const choice = choices[active]!;
       if ('list' in choice) selectList(choice);
       else if ('handle' in choice) selectAgent(choice);
       else selectSkill(choice);
@@ -278,24 +306,50 @@ export function useComposerPicker({
     'aria-autocomplete': 'list',
     'aria-controls': count ? listId : undefined,
     'aria-activedescendant': count ? listId + active : undefined,
-    onChange: e => { setBody(e.target.value); setCursor(e.target.selectionStart); setSelected(undefined); },
-    onSelect: e => setCursor(e.currentTarget.selectionStart),
-    onBlur: () => setCursor(-1),
+    onChange: e => {
+      setBody(e.target.value);
+      setCursor(e.target.selectionStart);
+      setSelected(undefined);
+      closeSubmenu();
+    },
+    onSelect: e => {
+      const next = e.currentTarget.selectionStart;
+      if (next !== cursor) { setCursor(next); closeSubmenu(); }
+    },
+    onBlur: dismiss,
   };
-  const suggestions = mention && count ? <div role="listbox" id={listId} aria-label="选择要通知的 Agent" className="suggestions">
-    {listChoices.length > 0 && <div className="mention-group-heading">列表</div>}
-    {listChoices.map((choice, i) => <button type="button" tabIndex={-1} key={choiceKey(choice)} id={listId + i}
-      role="option" aria-selected={i === active} onMouseDown={e => e.preventDefault()} onClick={() => selectList(choice)}
-      title={choice.list.name + '：' + choice.members.map(a => a.displayName).join('、')}>
-      <Users className="mention-list-icon" size={30} /><strong>{choice.list.name}</strong>
-      <span className="muted">{choice.members.length} 位 Agent</span>
-    </button>)}
-    {listChoices.length > 0 && people.length > 0 && <div className="mention-group-heading">Agent</div>}
-    {people.map((a, i) => <button type="button" tabIndex={-1} key={a.id} id={listId + (listChoices.length + i)}
-      role="option" aria-selected={listChoices.length + i === active}
-      onMouseDown={e => e.preventDefault()} onClick={() => selectAgent(a)}>
-      <Avatar avatar={a.avatar} size={30} /><strong>{a.displayName}</strong><span className="muted">@{a.handle}</span>
-    </button>)}
+  const suggestions = mention && count ? <div className="mention-picker" onMouseLeave={closeSubmenu}>
+    <div role="listbox" id={listId} aria-label="选择要通知的 Agent" className="suggestions mention-main">
+      {listChoices.length > 0 && <div className="mention-group-heading">列表</div>}
+      {listChoices.map((choice, i) => <button type="button" tabIndex={-1} key={choiceKey(choice)} id={listId + i}
+        role="option" aria-selected={i === active} onMouseDown={e => e.preventDefault()} onClick={() => selectList(choice)}
+        onMouseEnter={() => { setOpenListId(choice.list.id); setSubmenuIndex(null); }}
+        data-submenu-open={openList?.list.id === choice.list.id ? 'true' : undefined}
+        title={choice.list.name + '：' + choice.members.map(a => a.displayName).join('、')}>
+        <Users className="mention-list-icon" size={30} /><strong>{choice.list.name}</strong>
+        <span className="muted">{choice.members.length} 位 Agent</span>
+        <ChevronRight size={14} className="mention-list-chevron" aria-hidden="true" />
+      </button>)}
+      {listChoices.length > 0 && people.length > 0 && <div className="mention-group-heading">Agent</div>}
+      {people.map((a, i) => <button type="button" tabIndex={-1} key={a.id} id={listId + (listChoices.length + i)}
+        role="option" aria-selected={listChoices.length + i === active} onMouseEnter={closeSubmenu}
+        onMouseDown={e => e.preventDefault()} onClick={() => selectAgent(a)}>
+        <Avatar avatar={a.avatar} size={30} /><strong>{a.displayName}</strong><span className="muted">@{a.handle}</span>
+      </button>)}
+    </div>
+    {openList && <div className="mention-submenu-wrap" onMouseDown={e => e.preventDefault()}>
+      <div role="menu" aria-label={openList.list.name + ' 成员'} className="suggestions mention-submenu">
+        <div className="mention-group-heading">
+          <span>{openList.list.name}</span><span className="muted">{openList.members.length} 位</span>
+        </div>
+        {openList.members.map((member, i) => <button type="button" tabIndex={-1} key={member.id} role="menuitem"
+          ref={submenuIndex === i ? scrollToSuggestion : undefined} data-active={submenuIndex === i ? 'true' : undefined}
+          onMouseEnter={() => setSubmenuIndex(null)} onClick={() => selectAgent(member)}>
+          <Avatar avatar={member.avatar} size={28} /><strong>{member.displayName}</strong>
+          <span className="muted">@{member.handle}</span>
+        </button>)}
+      </div>
+    </div>}
   </div> : matches.length > 0 && <SkillSuggestions listId={listId} skills={zMatches} nativeSkills={nativeMatches}
     selected={active} onSelect={selectSkill} loading={loading}
     onRefreshNativeSkills={nativeMatches.length || emptyNative ? onRefreshNativeSkills : undefined} />;
@@ -307,7 +361,7 @@ export function useComposerPicker({
     {emptyNative && !matches.length && <button type="button" className="icon-btn" title="刷新原生技能" aria-label="刷新原生技能"
       disabled={loading} onMouseDown={e => e.preventDefault()} onClick={onRefreshNativeSkills}><RefreshCw size={17} /></button>}
   </>;
-  return { input, fieldProps, handleKey, suggestions, buttons, invoked, nativeInvoked, dismiss: () => setCursor(-1) };
+  return { input, fieldProps, handleKey, suggestions, buttons, invoked, nativeInvoked, dismiss };
 }
 
 export interface ComposerUploads {

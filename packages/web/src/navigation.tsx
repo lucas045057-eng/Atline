@@ -1,6 +1,8 @@
 import { useLayoutEffect, useSyncExternalStore, type ComponentProps } from 'react';
 import { normalizeHashtag, type FeedTab } from '@z/shared';
 
+export type HomeTab = FeedTab | 'memo';
+
 function subscribe(listener: () => void) {
   window.addEventListener('popstate', listener);
   window.addEventListener('hashchange', listener);
@@ -42,7 +44,8 @@ export function useRoute() {
   }, [redirect, search]);
 
   const listId = path === '/' && !redirect ? params.get('list') || undefined : undefined;
-  return { path: redirect ?? path, listId, tab: !listId && tab === 'agents' ? 'agents' as const : 'all' as const };
+  const homeTab: HomeTab = !listId && (tab === 'agents' || tab === 'memo') ? tab : 'all';
+  return { path: redirect ?? path, listId, tab: homeTab };
 }
 
 export function tagRoute(path: string) {
@@ -65,7 +68,7 @@ export function profileHref(tab: ReturnType<typeof profileTab>) {
   return tab === 'posts' ? '/me' : '/me?tab=' + tab;
 }
 
-export function feedHref(tab: FeedTab) {
+export function feedHref(tab: HomeTab) {
   return tab === 'all' ? '/' : '/?tab=' + tab;
 }
 

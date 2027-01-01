@@ -133,6 +133,29 @@
 .recipient.addressed { color: #006ce0; background: var(--accent-soft); }
 .composer .suggestions { width: min(100%, 340px); max-height: min(40dvh, 300px); }
 .composer .skill-suggestions { width: min(100%, 380px); max-height: min(40dvh, 320px); }
+.mention-picker {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  max-width: min(calc(100vw - 24px), 600px);
+}
+.mention-picker .suggestions { position: static; }
+.composer .mention-picker .mention-main {
+  width: min(calc(100vw - 32px), 300px);
+  flex: 0 1 auto;
+}
+.mention-submenu-wrap { padding-left: 6px; flex: 0 0 auto; }
+.composer .mention-picker .mention-submenu { width: 248px; }
+.mention-list-chevron { margin-left: auto; flex: none; color: var(--muted); }
+.mention-picker button[data-submenu-open=true], .mention-submenu button[data-active=true] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.mention-picker button[data-submenu-open=true] .mention-list-chevron,
+.mention-picker button:hover .mention-list-chevron { color: currentColor; }
 .mention-list-icon {
   flex: none;
   padding: 6px;
@@ -216,6 +239,10 @@
   .composer textarea::placeholder { font-size: 14px; text-wrap: balance; }
   .composer-bar .primary { padding-inline: 13px; }
   .recipient { margin-inline: 2px; padding-inline: 6px; }
+  .mention-picker { flex-direction: column; width: 100%; }
+  .composer .mention-picker .mention-main, .mention-submenu-wrap, .composer .mention-picker .mention-submenu { width: 100%; }
+  .mention-submenu-wrap { padding: 6px 0 0; }
+  .composer .mention-picker .mention-submenu { max-height: min(28dvh, 190px); }
   .skill-group-heading button { min-height: 34px; padding-inline: 10px; }
   .composer.reply .composer-bar { flex-wrap: wrap; }
   .composer.reply .recipient { order: 1; margin-block: 4px 0; max-width: 100%; }

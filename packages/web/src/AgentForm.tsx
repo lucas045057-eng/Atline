@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { GitBranch, History, Sparkles } from 'lucide-react';
+import { FolderOpen, GitBranch, History, Sparkles } from 'lucide-react';
 import {
   CreateAgentInputSchema, UpdateAgentInputSchema, inferProviderId,
   type Agent, type CreateAgentInput, type PermissionMode, type ProviderId, type Skill,
@@ -9,6 +9,7 @@ import { AgentIdentityFields, preventAgentSubmitOnEnter, type IdentityDraft } fr
 import { AgentPermissionField } from './AgentPermissionField';
 import { AgentTaskFields, useAgentTasks } from './AgentTaskFields';
 import { AgentAutonomousFields, useAgentAutonomous } from './AgentAutonomousFields';
+import { isDesktopApp, pickDirectory } from './desktopBridge';
 import { ModelPicker, type ModelFields } from './ModelPicker';
 import { Link } from './navigation';
 import { agentToolLabel, Avatar, ModalExit, providerIconPath } from './ui';
@@ -84,6 +85,7 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
   const [manualWorkspace, setManualWorkspace] = useState<string>();
   const [session, setSession] = useState<CliSession>();
   const workspace = session?.cwd ?? manualWorkspace ?? initial.workspacePath ?? '';
+  const canPickWorkspace = isDesktopApp() && !session?.cwd;
   const [isolationDraft, setIsolationDraft] = useState<boolean>();
   const internalPath = !!wslDistro && workspace.trim().startsWith('/');
   // Keep an existing checkout on a Windows drive mounted in WSL, even when the switch is locked.
@@ -108,6 +110,14 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
     onEdit?.();
     setSaved(false);
     setError('');
+  }
+
+  async function chooseWorkspace() {
+    const picked = await pickDirectory(workspace);
+    if (picked) {
+      setManualWorkspace(picked);
+      changed();
+    }
   }
 
   function updateModel(changes: ModelFields) {
@@ -198,12 +208,15 @@ export function AgentForm({ initial, agents, skills = [], onSave, onBack, onEdit
         ? <ModelPicker providerId={providerId} wslDistro={wslDistro}
             value={{ model, reasoningEffort, serviceTier }} onChange={updateModel} />
         : <p className="muted">未识别出绑定的本地工具，保存时会保留原有模型设置。</p>}
-      <div>
+      <div className={canPickWorkspace ? 'grid grid-cols-[1fr_auto] items-end gap-x-2' : undefined}>
         <label className="field">工作目录
           <input required value={workspace} readOnly={!!session?.cwd} onChange={e => setManualWorkspace(e.target.value)}
             placeholder="例如 E:\项目\Atline" spellCheck={false} />
         </label>
-        {wslDistro && <p className="muted mt-2">支持 Windows 路径（如 E:\项目）或 WSL 内部路径（如 /home/user/proj）</p>}
+        {canPickWorkspace && <button type="button" className="btn" onClick={chooseWorkspace}>
+          <FolderOpen size={16} />选择目录
+        </button>}
+        {wslDistro && <p className="muted mt-2 col-span-full">支持 Windows 路径（如 E:\项目）或 WSL 内部路径（如 /home/user/proj）</p>}
       </div>
       <section className="agent-schedule">
         <label className="agent-check"><GitBranch size={17} />启用独立 Git Worktree 分支目录

@@ -25,6 +25,10 @@
     "build": "pnpm --filter @z/shared build && pnpm --filter @z/web build && pnpm --filter @z/server build",
     "start": "node packages/server/dist/index.js",
     "typecheck": "pnpm --filter @z/shared build && pnpm -r run typecheck",
-    "test": "pnpm build && pnpm -r --workspace-concurrency=1 run test"
+    "test": "pnpm build && pnpm -r --workspace-concurrency=1 run test",
+    "desktop:dev": "cargo run --manifest-path packages/desktop/Cargo.toml",
+    "desktop:build": "pnpm build && cargo build --release --manifest-path packages/desktop/Cargo.toml",
+    "desktop:stage": "pnpm build && node scripts/prepare-desktop-bundle.mjs",
+    "desktop:installer": "pnpm desktop:stage && pnpm dlx @tauri-apps/cli@2 build --config packages/desktop/tauri.bundle.conf.json --bundles nsis"
   }
 }

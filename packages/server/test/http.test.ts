@@ -56,6 +56,27 @@ it('uses a real listener, sends SSE events and can rebind in both directions on 
   await toggle(false);
 });
 
+it('serves the standalone manifest and allows unpaired LAN devices to load PWA assets', async () => {
+  server = await createApp({ dbPath: ':memory:', deferStart: true });
+  const { app } = server;
+  const manifest = await app.inject('/manifest.webmanifest');
+  expect(manifest.statusCode).toBe(200);
+  expect(manifest.headers['content-type']).toContain('application/manifest+json');
+  expect(manifest.json()).toMatchObject({
+    display: 'standalone',
+    icons: expect.arrayContaining([expect.objectContaining({ src: '/icon-192.png' })]),
+  });
+
+  await server.setLanEnabled(true);
+  const remoteAddress = '192.168.5.6';
+  const remote = await app.inject({ url: '/manifest.webmanifest', remoteAddress });
+  expect(remote.statusCode).toBe(200);
+  expect(remote.json()).toEqual(manifest.json());
+  const worker = await app.inject({ url: '/sw.js', remoteAddress });
+  expect(worker.statusCode).toBe(200);
+  expect(worker.headers['content-type']).toContain('text/javascript');
+});
+
 function stageImages(...ids: string[]) {
   const insert = server.db.prepare(`INSERT INTO attachments
     (id, owner_type, original_name, stored_rel_path, mime_type, size_bytes, is_image, created_at)

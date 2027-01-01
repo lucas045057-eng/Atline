@@ -1,0 +1,3 @@
+[[permission]]
+identifier = "allow-pickers"
+commands.allow = ["pick_directory", "pick_skill_folder", "pick_skill_file"]

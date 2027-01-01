@@ -7,6 +7,40 @@ import { agent, skill } from './fixtures';
 
 beforeEach(clearProviderCaches);
 
+it('浏览器仅显示可手动输入的工作目录', () => {
+  const initial = agent({ adapterType: 'acp', adapterConfig: { command: 'local-tool' } });
+  render(<AgentForm initial={initial} onSave={vi.fn()} />);
+  expect(screen.getByLabelText('工作目录')).not.toHaveAttribute('readonly');
+  expect(screen.queryByRole('button', { name: '选择目录' })).toBeNull();
+});
+
+it('桌面端从当前工作目录打开选择器，选中后回填并标记修改，但不自动保存', async () => {
+  const invoke = vi.fn().mockResolvedValue('D:\\项目');
+  vi.stubGlobal('__TAURI__', { core: { invoke } });
+  const initial = agent({ adapterType: 'acp', adapterConfig: { command: 'local-tool' } });
+  const edit = vi.fn();
+  const save = vi.fn();
+  render(<AgentForm initial={initial} onEdit={edit} onSave={save} />);
+  fireEvent.click(screen.getByRole('button', { name: '选择目录' }));
+  expect(invoke).toHaveBeenCalledWith('pick_directory', { initial: 'E:/garden' });
+  expect(await screen.findByDisplayValue('D:\\项目')).toBe(screen.getByLabelText('工作目录'));
+  expect(edit).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it('桌面端导入自带工作目录的历史会话时隐藏选择器', async () => {
+  vi.stubGlobal('__TAURI__', { core: { invoke: vi.fn() } });
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.startsWith('/api/cli-sessions')
+    ? [{ id: 'old', title: '原会话', cwd: 'D:/old', updatedAt: '2026-12-19T01:30:00Z' }]
+    : { adapterType: 'codex_cli', source: 'builtin', models: [] }));
+  render(<AgentForm initial={{ providerId: 'codex', adapterType: 'codex_cli', displayName: 'Codex' }} onSave={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('radio', { name: /原会话/ }));
+  expect(screen.getByLabelText('工作目录')).toHaveValue('D:/old');
+  expect(screen.queryByRole('button', { name: '选择目录' })).toBeNull();
+  fireEvent.click(screen.getByRole('radio', { name: '新建对话' }));
+  expect(screen.getByRole('button', { name: '选择目录' })).toBeVisible();
+});
+
 it.each([
   ['full_access', 'safe_approval', /只读.*审批/, 'muted'],
   ['safe_approval', 'trust_workspace', /直接修改工作区文件.*执行命令/, 'muted'],

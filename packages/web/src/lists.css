@@ -134,6 +134,24 @@
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
+.directory-custom-item { display: flex; align-items: center; gap: 2px; }
+.directory-custom-item .directory-group { flex: 1; min-width: 0; }
+.directory-group-delete {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity var(--ease), color var(--ease), background-color var(--ease);
+}
+.directory-custom-item:hover .directory-group-delete,
+.directory-custom-item:focus-within .directory-group-delete,
+.directory-custom-item:has([aria-pressed=true]) .directory-group-delete { opacity: 1; }
+.directory-group-delete:hover:not(:disabled) { color: var(--danger); background: var(--hover); }
 .directory-custom button, .directory-select {
   gap: 2px;
   min-height: 32px;
@@ -271,6 +289,9 @@
 .directory-popover label { cursor: pointer; }
 .directory-popover label:hover { background: var(--hover); }
 
+@media (hover: none) {
+  .directory-group-delete { opacity: 1; }
+}
 @media (width < 1120px) {
   .directory-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; padding-top: 6px; }
   .directory-rail {
@@ -286,6 +307,8 @@
     white-space: nowrap;
   }
   .directory-rail h2 { display: none; }
+  .directory-custom-item { flex: none; }
+  .directory-group-delete { display: none; }
   .directory-group, .directory-custom { width: auto; max-width: 200px; flex: none; }
   .directory-group { min-height: 36px; border-radius: 9999px; font-size: 13px; gap: 5px; }
   .directory-custom { margin: 0 4px; padding: 0 0 0 10px; border: none; border-left: 1px solid var(--line); }

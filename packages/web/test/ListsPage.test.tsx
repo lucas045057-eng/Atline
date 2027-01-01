@@ -97,6 +97,40 @@ it('allows cancelling an inline delete confirmation and only deletes after confi
   expect(await screen.findByText(/还没有列表/)).toBeVisible();
 });
 
+it('selects the group from its delete shortcut and lets the user cancel before confirming removal', async () => {
+  const user = userEvent.setup();
+  const fetch = respondWith([]);
+  render(<Page initial={[list]} />);
+  await user.click(group('删除分组 园艺'));
+  expect(group('园艺')).toHaveAttribute('aria-pressed', 'true');
+  const toolbar = within(screen.getByRole('region', { name: '管理分组' }));
+  expect(toolbar.getByText('删除这个分组？成员和动态都会保留。')).toBeVisible();
+  await user.click(toolbar.getByRole('button', { name: '取消' }));
+  expect(toolbar.queryByRole('button', { name: '确认删除' })).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+  await user.click(group('删除分组 园艺'));
+  await user.click(toolbar.getByRole('button', { name: '确认删除' }));
+  expect(fetch).toHaveBeenCalledWith('/api/lists/l1', { method: 'DELETE' });
+  expect(await screen.findByText(/还没有列表/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '园艺' })).toBeNull();
+});
+
+it('returns to the directory only after deletion succeeds on the group detail page', async () => {
+  const user = userEvent.setup();
+  const fetch = respondWith([]);
+  history.replaceState(null, '', '/lists/l1');
+  render(<Page initial={[list]} listId="l1" />);
+  await user.click(screen.getByRole('button', { name: '删除' }));
+  let finish!: (response: Response) => void;
+  fetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  await user.click(screen.getByRole('button', { name: '确认删除' }));
+  expect(fetch).toHaveBeenCalledWith('/api/lists/l1', { method: 'DELETE' });
+  expect(location.pathname).toBe('/lists/l1');
+  await act(async () => finish(Response.json({ ok: true })));
+  expect(location.pathname).toBe('/lists');
+  expect(fetch).toHaveBeenLastCalledWith('/api/lists', {});
+});
+
 it('pins and unpins without sending member or metadata changes', async () => {
   const user = userEvent.setup();
   const pin = respondWith([pinned]);

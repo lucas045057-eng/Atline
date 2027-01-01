@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { AgentList, NativeSkillCatalog } from '@z/shared';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -345,6 +345,71 @@ it('shows only lists with available members above individual agent suggestions',
   expect(screen.getByRole('option')).toHaveAccessibleName(/@ivy/);
   expect(screen.queryByText('列表')).toBeNull();
   expect(screen.queryByText('Agent')).toBeNull();
+});
+
+it('mentions just the clicked member of a hovered list in a comment', async () => {
+  const { user, input } = renderComment();
+  await user.type(input, '@');
+  const options = screen.getAllByRole('option');
+  const list = screen.getByRole('option', { name: /Dev Team-A/ });
+  fireEvent.mouseEnter(list);
+  const menu = screen.getByRole('menu', { name: 'Dev Team-A 成员' });
+  const members = within(menu).getAllByRole('menuitem');
+  expect(members).toHaveLength(2);
+  expect(members[0]).toHaveAccessibleName(/小报.*@晨报/);
+  expect(members[1]).toHaveAccessibleName(/常春藤.*@ivy/);
+  expect(screen.getAllByRole('option')).toHaveLength(options.length);
+  fireEvent.mouseOut(list, { relatedTarget: members[1] });
+  await user.click(members[1]!);
+  expect(input).toHaveValue('@ivy ');
+  expect(input).toHaveFocus();
+  expect(screen.queryByRole('menu')).toBeNull();
+});
+
+it('switches and closes hovered member menus while a list click still mentions all missing members', async () => {
+  const user = userEvent.setup();
+  render(<PostComposer agents={agents} lists={[team, garden]} onEvent={vi.fn()} />);
+  const input = screen.getByRole('textbox', { name: '写动态' });
+  await user.type(input, '@ivy @');
+  const teamOption = screen.getByRole('option', { name: /Dev Team-A/ });
+  const gardenOption = screen.getByRole('option', { name: /园艺/ });
+  fireEvent.mouseEnter(teamOption);
+  expect(screen.getAllByRole('menuitem')).toHaveLength(2);
+  fireEvent.mouseOut(teamOption, { relatedTarget: gardenOption });
+  const menu = screen.getByRole('menu', { name: '园艺 成员' });
+  expect(within(menu).getByRole('menuitem')).toHaveAccessibleName(/@ivy/);
+  fireEvent.mouseOut(gardenOption, { relatedTarget: screen.getByRole('option', { name: /@晨报/ }) });
+  expect(screen.queryByRole('menu')).toBeNull();
+  await user.hover(teamOption);
+  expect(screen.getByRole('menu')).toBeVisible();
+  await user.hover(input);
+  expect(screen.queryByRole('menu')).toBeNull();
+  await user.click(teamOption);
+  expect(input).toHaveValue('@ivy @晨报 ');
+});
+
+it('cycles through list members by keyboard, returns to the list and mentions one member on Enter', async () => {
+  const { user, input } = renderComment();
+  await user.type(input, '@');
+  const list = screen.getByRole('option', { name: /Dev Team-A/, selected: true });
+  await user.keyboard('{ArrowRight}');
+  const first = screen.getByRole('menuitem', { name: /@晨报/ });
+  const second = screen.getByRole('menuitem', { name: /@ivy/ });
+  expect(first).toHaveAttribute('data-active', 'true');
+  await user.keyboard('{ArrowDown}');
+  expect(second).toHaveAttribute('data-active', 'true');
+  expect(first).not.toHaveAttribute('data-active');
+  await user.keyboard('{ArrowDown}');
+  expect(first).toHaveAttribute('data-active', 'true');
+  await user.keyboard('{ArrowUp}');
+  expect(second).toHaveAttribute('data-active', 'true');
+  expect(input).toHaveAttribute('aria-activedescendant', list.id);
+  await user.keyboard('{ArrowLeft}');
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(screen.getByRole('option', { selected: true })).toBe(list);
+  await user.keyboard('{ArrowRight}{ArrowDown}{Enter}');
+  expect(input).toHaveValue('@ivy ');
+  expect(screen.queryByRole('menu')).toBeNull();
 });
 
 it('matches compact hyphenated list names outside emails and inserts each active member in list order', async () => {

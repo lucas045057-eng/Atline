@@ -288,6 +288,7 @@ function Pairing({ initialPin }: { initialPin?: string }) {
       {lan?.enabled && lan.url && <>
         <p>手机连上同一网络后，扫码打开 Atline，或在浏览器中输入下方地址。</p>
         <div><span>{lan.url}</span><CopyButton text={lan.url} label="复制地址" /></div>
+        <p className="muted">iOS Safari 点「分享」→「添加到主屏幕」，Android 浏览器点菜单「添加到主屏幕」，即可全屏像独立 App 一样使用。</p>
       </>}
       {error || (lan && !lan.url) ? <div>
         {error ? <span className="error" role="alert">{error}</span>

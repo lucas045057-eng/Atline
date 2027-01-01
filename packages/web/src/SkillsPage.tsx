@@ -3,6 +3,7 @@ import { parseSkillMarkdown, UpdateSkillInputSchema, type Agent, type InspectedS
   type SseEvent, type UpdateSkillInput } from '@z/shared';
 import { FileUp, Pencil, Plus, Trash2, Users } from 'lucide-react';
 import { api, errorText, patch, post } from './api';
+import { isDesktopApp, pickSkillFile, pickSkillFolder } from './desktopBridge';
 import { EmptyState } from './EmptyState';
 import { Avatar, CopyButton, Modal } from './ui';
 import { useCardAction } from './useCardAction';
@@ -128,6 +129,17 @@ function SkillEditor({ skill, agents, isLoopback, onClose, onSave }: EditorProps
       description: (parsed.description ?? '').slice(0, 300), content: parsed.content });
   }
 
+  function changePath(value: string) {
+    setPathDraft(value);
+    setPreview(undefined);
+    setError('');
+  }
+
+  async function choosePath(pick: typeof pickSkillFile) {
+    const picked = await pick(path);
+    if (picked) changePath(picked);
+  }
+
   async function inspect(convert = false) {
     if (!isLoopback || !path.trim()) return;
     if (switchingToLinked) setPreview(undefined);
@@ -197,8 +209,12 @@ function SkillEditor({ skill, agents, isLoopback, onClose, onSave }: EditorProps
           <div className="skill-path">
             <label className="field">本机路径
               <input value={path} readOnly={!isLoopback} maxLength={1000} placeholder="例如 C:\Users\you\.agents\skills\my-skill"
-                onChange={event => { setPathDraft(event.target.value); setPreview(undefined); setError(''); }} />
+                onChange={event => changePath(event.target.value)} />
             </label>
+            {isLoopback && isDesktopApp() && <>
+              <button className="btn" type="button" onClick={() => void choosePath(pickSkillFolder)}>选文件夹</button>
+              <button className="btn" type="button" onClick={() => void choosePath(pickSkillFile)}>选文件</button>
+            </>}
             {isLoopback && <button className="btn" disabled={!path.trim()} type="button" onClick={() => void run(() => inspect())}>
               {skill && !switchingToLinked ? '重新读取预览' : '读取预览'}
             </button>}

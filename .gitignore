@@ -41,3 +41,6 @@ coverage/
 *.log
 .DS_Store
 Thumbs.db
+packages/desktop/target/
+packages/desktop/bundle-resources/
+packages/desktop/gen/

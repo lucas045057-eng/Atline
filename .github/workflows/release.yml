@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundle: nsis
+            artifact: packages/desktop/target/release/bundle/nsis/*.exe
+          - os: macos-latest
+            bundle: dmg
+            artifact: packages/desktop/target/release/bundle/dmg/*.dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/desktop
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node scripts/prepare-desktop-bundle.mjs
+      - run: pnpm dlx @tauri-apps/cli@2 build --config packages/desktop/tauri.bundle.conf.json --bundles ${{ matrix.bundle }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.bundle }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+
+  publish:
+    permissions:
+      contents: write
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          body: |
+            ### 安装说明 / Installation
+
+            - **Windows** 如果 SmartScreen 拦截安装，确认来源可信后选择「更多信息 -> 仍要运行」。
+              If SmartScreen blocks the installer, verify the source and choose **More info -> Run anyway**.
+            - **macOS** 应用尚未签名。如果 Gatekeeper 阻止打开，确认来源可信后前往「系统设置 -> 隐私与安全性 -> 仍要打开」。
+              If Gatekeeper blocks the unsigned app, verify the source and go to **System Settings -> Privacy & Security -> Open Anyway**.

@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "resources": {
+      "bundle-resources": "bundle-resources"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

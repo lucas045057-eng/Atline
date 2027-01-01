@@ -148,6 +148,51 @@ it.each(['inline', 'linked'] as const)('previews a folder and imports it as %s',
   expect(await screen.findByText(sourceMode === 'inline' ? '内置' : '关联本机')).toBeVisible();
 });
 
+it.each([
+  ['选文件夹', 'pick_skill_folder', 'D:\\新技能'],
+  ['选文件', 'pick_skill_file', 'D:\\新技能\\SKILL.md'],
+])('desktop %s fills in the chosen path and invalidates the previous preview and error', async (label, command, picked) => {
+  const user = userEvent.setup();
+  const invoke = vi.fn().mockResolvedValue(picked);
+  vi.stubGlobal('__TAURI__', { core: { invoke } });
+  const fetch = respondWith([]);
+  render(<Page />);
+  await user.click(button('添加技能包'));
+  await user.click(button('从本机路径导入'));
+  await user.type(field('本机路径'), 'C:\\review');
+  await user.click(button('读取预览'));
+  await screen.findByText(preview.resolvedPath);
+  fetch.mockResolvedValueOnce(Response.json({ error: '读取失败' }, { status: 400 }));
+  await user.click(button('读取预览'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('读取失败');
+  expect(screen.getByText(preview.resolvedPath)).toBeVisible();
+  await user.click(button(label));
+  expect(invoke).toHaveBeenCalledWith(command, { initial: 'C:\\review' });
+  expect(field('本机路径')).toHaveValue(picked);
+  expect(screen.queryByText(preview.resolvedPath)).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the path and preview when the desktop dialog is cancelled or unavailable', async () => {
+  const user = userEvent.setup();
+  const invoke = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('unavailable'));
+  vi.stubGlobal('__TAURI__', { core: { invoke } });
+  respondWith([]);
+  render(<Page />);
+  await user.click(button('添加技能包'));
+  await user.click(button('从本机路径导入'));
+  await user.type(field('本机路径'), 'C:\\review');
+  await user.click(button('读取预览'));
+  await screen.findByText(preview.resolvedPath);
+  await user.click(button('选文件夹'));
+  await user.click(button('选文件'));
+  expect(field('本机路径')).toHaveValue('C:\\review');
+  expect(screen.getByText(preview.resolvedPath)).toBeVisible();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('requires another preview after a path change and never saves a stale preview', async () => {
   const user = userEvent.setup();
   const fetch = respondWith([]);
@@ -157,6 +202,7 @@ it('requires another preview after a path change and never saves a stale preview
   await user.type(field('本机路径'), 'C:\\review');
   await user.click(button('读取预览'));
   expect(await screen.findByText(preview.resolvedPath)).toBeVisible();
+  expect(screen.queryByRole('button', { name: /^选文件夹?$/ })).toBeNull();
   await user.type(field('本机路径'), '2');
   expect(screen.queryByText(preview.resolvedPath)).toBeNull();
   await user.keyboard('{Enter}');
@@ -261,11 +307,13 @@ it('does not offer to link an inline skill on LAN', async () => {
 });
 
 it('allows only metadata changes to linked skills on LAN', async () => {
+  vi.stubGlobal('__TAURI__', { core: { invoke: vi.fn() } });
   const user = userEvent.setup();
   const fetch = respondWith([{ ...linked, name: '代码审查新版' }]);
   render(<Page initial={[linked]} local={false} />);
   await user.click(button('编辑'));
   expect(field('本机路径')).toHaveAttribute('readonly');
+  expect(screen.queryByRole('button', { name: /^选文件夹?$/ })).toBeNull();
   expect(screen.queryByRole('button', { name: /预览|独立副本/ })).toBeNull();
   await user.type(field('名称'), '新版');
   await user.click(button('保存'));

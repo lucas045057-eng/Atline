@@ -3,7 +3,7 @@ import type { Agent, AgentList, Skill, SseEvent, UpdateAgentListInput } from '@z
 import { ArrowDown, ArrowUp, ChevronLeft, Pencil, Pin, PinOff, Trash2, UserPlus } from 'lucide-react';
 import { api, del, errorText, patch, post } from './api';
 import { AgentDirectory } from './AgentDirectory';
-import { Link } from './navigation';
+import { Link, replaceRoute } from './navigation';
 import { PostComposer } from './PostComposer';
 import { Avatar, Modal } from './ui';
 import './lists.css';
@@ -151,11 +151,14 @@ export function ListsPage({ listId, lists, agents, skills, onCreate, onEvent, ch
   function actions(list: AgentList) {
     const index = pinned.indexOf(list);
     const limited = !list.isPinned && full;
-    if (!detail && confirming === list.id) return <div className="list-confirm">
-      <p>删除这个列表？成员和动态都会保留。</p>
+    if (confirming === list.id) return <div className="list-confirm">
+      <p>删除这个分组？成员和动态都会保留。</p>
       <button className="btn" disabled={pending} onClick={() => setConfirming(undefined)}>取消</button>
       <button className="btn danger" disabled={pending}
-        onClick={() => void run(() => del(endpoint(list.id)))}>确认删除</button>
+        onClick={() => void run(async () => {
+          await del(endpoint(list.id));
+          if (detail) replaceRoute('/lists');
+        })}>确认删除</button>
     </div>;
     return <div className="list-actions">
       <button aria-pressed={list.isPinned} disabled={pending || limited} title={limited ? pinLimit : undefined}
@@ -172,9 +175,9 @@ export function ListsPage({ listId, lists, agents, skills, onCreate, onEvent, ch
       {!detail && <button disabled={pending} onClick={() => openEditor(list.id, true)}>
         <UserPlus size={16} />添加成员
       </button>}
-      {!detail && <button className="list-delete" disabled={pending} onClick={() => setConfirming(list.id)}>
+      <button className="list-delete" disabled={pending} onClick={() => setConfirming(list.id)}>
         <Trash2 size={15} />删除
-      </button>}
+      </button>
     </div>;
   }
 
@@ -185,6 +188,7 @@ export function ListsPage({ listId, lists, agents, skills, onCreate, onEvent, ch
   function renderLists() {
     if (!listId) return <AgentDirectory agents={agents} lists={lists} onCreate={onCreate} onEvent={onEvent}
       pending={pending} onNewList={() => openEditor()} listActions={actions}
+      onDeleteList={id => { setError(''); setConfirming(id); }}
       onGroupChange={() => { setConfirming(undefined); setError(''); }} />;
     if (!detail) return <p role="status" className="loading">列表不存在，可能已被删除。</p>;
     return <>

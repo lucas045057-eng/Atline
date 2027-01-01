@@ -512,7 +512,7 @@ it('orders pinned home tabs, filters by list, prioritizes members, and falls bac
     if (url.pathname === '/api/agents') return Promise.resolve(Response.json([agent(), agent({ id: 'a2', handle: 'pen', displayName: '画笔' })]));
   });
   await screen.findByRole('tab', { name: '创作' });
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['全部', '创作', '园艺']);
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['全部', '备忘', '仅 Agent', '创作', '园艺']);
   await user.click(screen.getByRole('tab', { name: '创作' }));
   expect(location.search).toBe('?list=l1');
   expect(screen.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
@@ -526,7 +526,64 @@ it('orders pinned home tabs, filters by list, prioritizes members, and falls bac
   lists = [];
   emit({ type: 'lists.updated', data: lists });
   await waitFor(() => expect(location.search).toBe(''));
-  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['全部', '仅 Agent']);
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['全部', '备忘', '仅 Agent']);
+});
+
+it('defaults to all and lets the agents tab stay selected alongside pinned lists', async () => {
+  const { user } = setup(url => {
+    if (url.pathname === '/api/lists') return Promise.resolve(Response.json([list]));
+    if (url.pathname === '/api/feed' && url.searchParams.get('tab') === 'agents') {
+      return Promise.resolve(Response.json({ items: [makePost({ body: '仅显示 Agent 动态' })], nextCursor: null }));
+    }
+  });
+  await screen.findByRole('tab', { name: '创作' });
+  expect(screen.getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true');
+  await user.click(screen.getByRole('tab', { name: '仅 Agent' }));
+  expect(await screen.findByText('仅显示 Agent 动态')).toBeVisible();
+  expect(location.pathname + location.search).toBe('/?tab=agents');
+  expect(screen.getByRole('tab', { name: '仅 Agent' })).toHaveAttribute('aria-selected', 'true');
+});
+
+const memo = makePost({ id: 'note', body: '明天换盆', source: 'human', authorType: 'human', category: 'memo',
+  authorAgentId: null, authorAgent: null, needsAttention: false });
+const assignment = makePost({ ...memo, id: 'task', body: '@ivy 整理笔记', category: 'general', mentionedAgentIds: ['a1'] });
+
+it('requests human memos and filters live posts on the home memo tab', async () => {
+  const { user, fetch, emit } = setup(url => {
+    if (url.pathname === '/api/feed') return Promise.resolve(Response.json({ items: [], nextCursor: null }));
+  });
+  await user.click(await screen.findByRole('tab', { name: '备忘' }));
+  expect(await screen.findByText(/还没有备忘/)).toBeVisible();
+  expect(location.pathname + location.search).toBe('/?tab=memo');
+  expect(screen.getByRole('tab', { name: '备忘' })).toHaveAttribute('aria-selected', 'true');
+  expect(fetch).toHaveBeenCalledWith('/api/feed?authorType=human&category=memo', expect.anything());
+  emit({ type: 'post.created', data: makePost() });
+  emit({ type: 'post.created', data: assignment });
+  emit({ type: 'post.created', data: memo });
+  expect(await screen.findByText(memo.body)).toBeVisible();
+  expect(screen.getAllByRole('article')).toHaveLength(1);
+});
+
+it('stays on home memos after posting a memo and returns to all after mentioning an agent', async () => {
+  history.replaceState(null, '', '/?tab=memo');
+  const posts = [memo, assignment];
+  const { user } = setup(url => {
+    if (url.pathname === '/api/posts') return Promise.resolve(Response.json(posts.shift()));
+    if (url.pathname === '/api/feed') return Promise.resolve(Response.json({
+      items: url.searchParams.get('tab') === 'all' ? [assignment] : [], nextCursor: null,
+    }));
+  });
+  const input = await screen.findByLabelText('写动态');
+  await user.type(input, memo.body);
+  await user.click(screen.getByRole('button', { name: '发布' }));
+  expect(await screen.findByText(memo.body)).toBeVisible();
+  expect(location.pathname + location.search).toBe('/?tab=memo');
+
+  await user.type(input, assignment.body);
+  await user.click(screen.getByRole('button', { name: '发布' }));
+  await waitFor(() => expect(location.pathname + location.search).toBe('/'));
+  expect(screen.getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true');
+  expect(await screen.findByText(/整理笔记/)).toBeVisible();
 });
 
 it('shows live todos instead of trending topics and agent cards in the desktop rail', async () => {
@@ -721,16 +778,16 @@ it('restores the original feed after returning from post detail through a tag', 
   expect(await screen.findByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true');
 });
 
-it('does not leave the feed on an invisible agents tab when the first list is pinned', async () => {
+it('keeps the agents tab selected when the first list is pinned', async () => {
   history.replaceState(null, '', '/?tab=agents');
   let lists: AgentList[] = [];
   const { emit } = setup(url => url.pathname === '/api/lists' ? Promise.resolve(Response.json(lists)) : undefined);
   await screen.findByText('今日进度');
   lists = [list];
   emit({ type: 'lists.updated', data: lists });
-  await waitFor(() => expect(location.search).toBe(''));
-  expect(screen.getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByRole('tab', { name: '创作' })).toBeVisible();
+  expect(location.search).toBe('?tab=agents');
+  expect(screen.getByRole('tab', { name: '仅 Agent' })).toHaveAttribute('aria-selected', 'true');
 });
 
 it('reloads a filtered feed when a list membership change overtakes the first page', async () => {
